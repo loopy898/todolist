@@ -229,7 +229,7 @@ $dataFile = Join-Path $dataDir 'todos.json'
 $settingsFile = Join-Path $dataDir 'settings.json'
 $imagesDir = Join-Path $dataDir 'images'
 $canvasFile = Join-Path $dataDir 'canvas.json'
-$imageExts = @('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tif', '.tiff', '.ico')
+$imageExts = @('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tif', '.tiff', '.ico', '.webp')
 $todos = New-Object 'System.Collections.ObjectModel.ObservableCollection[TodoItem]'
 
 function New-TodoItem {
@@ -921,6 +921,7 @@ function Load-BitmapSource {
   $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
   $bmp.BeginInit()
   $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+  $bmp.CreateOptions = [System.Windows.Media.Imaging.BitmapCreateOptions]::IgnoreImageCache
   $bmp.UriSource = New-Object System.Uri($Path)
   $bmp.EndInit()
   $bmp.Freeze()
@@ -937,6 +938,7 @@ function Add-CanvasCard {
   $card.BorderThickness = New-Object System.Windows.Thickness(1)
   $card.Tag = [string]$Rec.Id
   $card.Cursor = [System.Windows.Input.Cursors]::SizeAll
+  $card.AllowDrop = $true
   $fx = New-Object System.Windows.Media.Effects.DropShadowEffect
   $fx.BlurRadius = 12
   $fx.ShadowDepth = 3
@@ -964,6 +966,7 @@ function Add-CanvasCard {
   $del.Margin = New-Object System.Windows.Thickness(0, 5, 5, 0)
   $del.Cursor = [System.Windows.Input.Cursors]::Hand
   $del.Tag = [string]$Rec.Id
+  $del.AllowDrop = $true
   $dt = New-Object System.Windows.Controls.TextBlock
   $dt.Text = '×'
   $dt.FontSize = 15
@@ -1034,22 +1037,110 @@ function Add-CanvasCard {
   return $card
 }
 
+function Normalize-ImageSource {
+  param([System.Windows.Media.Imaging.BitmapSource]$Source)
+  if (-not $Source) { return $null }
+  $f = $Source.Format
+  $alphaFmt = ($f -eq [System.Windows.Media.PixelFormats]::Bgra32 -or $f -eq [System.Windows.Media.PixelFormats]::Pbgra32 -or
+               $f -eq [System.Windows.Media.PixelFormats]::Rgba64 -or $f -eq [System.Windows.Media.PixelFormats]::Prgba64 -or
+               $f -eq [System.Windows.Media.PixelFormats]::Rgba128Float -or $f -eq [System.Windows.Media.PixelFormats]::Prgba128Float)
+  if (-not $alphaFmt) { return $Source }
+  $w = $Source.PixelWidth
+  $h = $Source.PixelHeight
+  if ($w -le 0 -or $h -le 0) { return $Source }
+  $bgra = [System.Windows.Media.Imaging.FormatConvertedBitmap]::new($Source, [System.Windows.Media.PixelFormats]::Bgra32, $null, 0)
+  $stride = $w * 4
+  $buf = New-Object byte[] ($stride * $h)
+  $bgra.CopyPixels($buf, $stride, 0)
+  $total = $w * $h
+  $step = [Math]::Max(1, [int]($total / 4000))
+  $hasAlpha = $false
+  for ($i = 0; $i -lt $total; $i += $step) {
+    if ($buf[$i * 4 + 3] -ne 0) { $hasAlpha = $true; break }
+  }
+  if (-not $hasAlpha) {
+    $opaque = [System.Windows.Media.Imaging.FormatConvertedBitmap]::new($bgra, [System.Windows.Media.PixelFormats]::Bgr32, $null, 0)
+    if ($opaque.CanFreeze -and -not $opaque.IsFrozen) { $opaque.Freeze() }
+    return $opaque
+  }
+  return $Source
+}
+
+function Read-StreamImage {
+  param($Data)
+  if (-not $Data) { return $null }
+  try {
+    $ms = $null
+    if ($Data -is [System.IO.Stream]) { $ms = $Data }
+    elseif ($Data -is [byte[]]) { $ms = New-Object System.IO.MemoryStream(, $Data) }
+    if (-not $ms) { return $null }
+    if ($ms.CanSeek) { $ms.Position = 0 }
+    $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+    $bmp.BeginInit()
+    $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+    $bmp.StreamSource = $ms
+    $bmp.EndInit()
+    $bmp.Freeze()
+    return $bmp
+  } catch { return $null }
+}
+
+function Convert-DibToBmpStream {
+  param([byte[]]$Dib)
+  if (-not $Dib -or $Dib.Length -lt 40) { return $null }
+  try {
+    $biSize = [BitConverter]::ToInt32($Dib, 0)
+    if ($biSize -lt 12 -or $biSize -gt $Dib.Length) { return $null }
+    $bpp = [BitConverter]::ToInt16($Dib, 14)
+    $clrUsed = 0
+    if ($biSize -ge 36) { $clrUsed = [BitConverter]::ToInt32($Dib, 32) }
+    $pal = 0
+    if ($bpp -le 8) { if ($clrUsed -gt 0) { $pal = $clrUsed } else { $pal = 1 -shl $bpp } }
+    $off = 14 + $biSize + $pal * 4
+    $ms = New-Object System.IO.MemoryStream
+    $bw = New-Object System.IO.BinaryWriter($ms)
+    $bw.Write([byte]0x42)
+    $bw.Write([byte]0x4D)
+    $bw.Write([int](14 + $Dib.Length))
+    $bw.Write([int]0)
+    $bw.Write([int]$off)
+    $bw.Write($Dib)
+    $bw.Flush()
+    $ms.Position = 0
+    return $ms
+  } catch { return $null }
+}
+
 function Add-CanvasImage {
   param([System.Windows.Media.Imaging.BitmapSource]$Source)
   if (-not $Source) { return }
-  $w = $Source.PixelWidth
-  $h = $Source.PixelHeight
+  $src = Normalize-ImageSource $Source
+  $w = $src.PixelWidth
+  $h = $src.PixelHeight
   if ($w -le 0 -or $h -le 0) { return }
+  $maxDim = 3000
+  if ($w -gt $maxDim -or $h -gt $maxDim) {
+    $fs0 = [Math]::Min([double]$maxDim / $w, [double]$maxDim / $h)
+    $tb = [System.Windows.Media.Imaging.TransformedBitmap]::new($src, (New-Object System.Windows.Media.ScaleTransform($fs0, $fs0)))
+    $src = $tb
+    $w = $src.PixelWidth
+    $h = $src.PixelHeight
+  }
   if (-not (Test-Path -LiteralPath $imagesDir)) { New-Item -ItemType Directory -Path $imagesDir -Force | Out-Null }
   $id = [Guid]::NewGuid().ToString('N')
   $file = $id + '.png'
+  $pngPath = Join-Path $imagesDir $file
   $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
-  $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($Source))
-  $fs = [System.IO.File]::Create((Join-Path $imagesDir $file))
+  $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($src))
+  $fs = [System.IO.File]::Create($pngPath)
   try { $enc.Save($fs) } finally { $fs.Dispose() }
 
-  $frozen = $Source
-  if ($frozen.CanFreeze -and -not $frozen.IsFrozen) { $frozen.Freeze() }
+  try {
+    $frozen = Load-BitmapSource $pngPath
+  } catch {
+    $frozen = $src
+    if ($frozen.CanFreeze -and -not $frozen.IsFrozen) { $frozen.Freeze() }
+  }
 
   $vw = $canvasViewport.ActualWidth
   $vh = $canvasViewport.ActualHeight
@@ -1092,6 +1183,17 @@ function Load-Canvas {
       $p = Join-Path $imagesDir $file
       if (-not (Test-Path -LiteralPath $p)) { continue }
       try { $bmp = Load-BitmapSource $p } catch { continue }
+      $orig = $bmp
+      $bmp = Normalize-ImageSource $bmp
+      if (-not [Object]::ReferenceEquals($orig, $bmp)) {
+        try {
+          $enc2 = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+          $enc2.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+          $fs2 = [System.IO.File]::Create($p)
+          try { $enc2.Save($fs2) } finally { $fs2.Dispose() }
+          $bmp = Load-BitmapSource $p
+        } catch { }
+      }
       $dw = 200.0
       $dh = 150.0
       if ($null -ne $it.W -and [double]$it.W -gt 0) { $dw = [double]$it.W }
@@ -1200,6 +1302,7 @@ function Add-ImageFileList {
 function Test-ClipboardPasteableImage {
   try {
     if ([System.Windows.Clipboard]::ContainsImage()) { return $true }
+    if ([System.Windows.Clipboard]::ContainsData('PNG')) { return $true }
     if (-not [System.Windows.Clipboard]::ContainsText() -and [System.Windows.Clipboard]::ContainsFileDropList()) {
       foreach ($f in [System.Windows.Clipboard]::GetFileDropList()) {
         if ($f -and ($imageExts -contains [System.IO.Path]::GetExtension([string]$f).ToLowerInvariant())) { return $true }
@@ -1212,13 +1315,23 @@ function Test-ClipboardPasteableImage {
 function Add-ClipboardImages {
   $added = 0
   try {
-    if ([System.Windows.Clipboard]::ContainsImage()) {
+    $img = $null
+    foreach ($fmt in @('PNG', 'image/png')) {
+      try {
+        if (-not [System.Windows.Clipboard]::ContainsData($fmt)) { continue }
+        $raw = [System.Windows.Clipboard]::GetData($fmt)
+        if ($raw -is [System.IO.Stream] -and $raw.CanSeek) { $raw.Position = 0 }
+        $img = Read-StreamImage $raw
+        if ($img) { break }
+      } catch { }
+    }
+    if (-not $img -and [System.Windows.Clipboard]::ContainsImage()) {
       $img = [System.Windows.Clipboard]::GetImage()
-      if ($img) {
-        if ($img.CanFreeze -and -not $img.IsFrozen) { $img.Freeze() }
-        Add-CanvasImage $img
-        $added++
-      }
+    }
+    if ($img) {
+      if ($img.CanFreeze -and -not $img.IsFrozen) { $img.Freeze() }
+      Add-CanvasImage $img
+      $added++
     }
     if ($added -eq 0 -and [System.Windows.Clipboard]::ContainsFileDropList()) {
       $added = Add-ImageFileList ([System.Windows.Clipboard]::GetFileDropList())
@@ -1226,6 +1339,75 @@ function Add-ClipboardImages {
   } catch { }
   if ($added -gt 0) { Switch-View 'canvas' }
   return ($added -gt 0)
+}
+
+function Test-DragImageData {
+  param($Data)
+  if (-not $Data) { return $false }
+  try {
+    if ($Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) {
+      $files = $Data.GetData([System.Windows.DataFormats]::FileDrop)
+      foreach ($f in @($files)) {
+        if ($f -and ($imageExts -contains [System.IO.Path]::GetExtension([string]$f).ToLowerInvariant())) { return $true }
+      }
+    }
+    foreach ($fmt in @('PNG', 'image/png', 'JFIF', 'image/jpeg', 'image/jpg', 'GIF', 'image/gif', 'image/bmp', 'image/tiff', 'Bitmap', 'DeviceIndependentBitmap')) {
+      if ($Data.GetDataPresent($fmt)) { return $true }
+    }
+  } catch { }
+  return $false
+}
+
+function Read-DragImage {
+  param($Data, [string]$Fmt)
+  $raw = $null
+  try { $raw = $Data.GetData($Fmt) } catch { return $null }
+  if (-not $raw) { return $null }
+  if ($raw -is [System.IO.Stream] -and $raw.CanSeek) { $raw.Position = 0 }
+  $img = Read-StreamImage $raw
+  if (-not $img -and ($Fmt -eq 'DeviceIndependentBitmap' -or $Fmt -eq 'Bitmap')) {
+    $bytes = $null
+    if ($raw -is [System.IO.Stream]) {
+      try {
+        $raw.Position = 0
+        $ms2 = New-Object System.IO.MemoryStream
+        $raw.CopyTo($ms2)
+        $bytes = $ms2.ToArray()
+      } catch { }
+    } elseif ($raw -is [byte[]]) { $bytes = $raw }
+    if ($bytes) {
+      $wrapped = Convert-DibToBmpStream $bytes
+      if ($wrapped) { $img = Read-StreamImage $wrapped }
+    }
+  }
+  return $img
+}
+
+function Add-FromDataObject {
+  param($Data)
+  if (-not $Data) { return 0 }
+  $added = 0
+  try {
+    if ($Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) {
+      $files = $Data.GetData([System.Windows.DataFormats]::FileDrop)
+      $added = Add-ImageFileList $files
+    }
+  } catch { }
+  if ($added -eq 0) {
+    foreach ($fmt in @('PNG', 'image/png', 'JFIF', 'image/jpeg', 'image/jpg', 'GIF', 'image/gif', 'image/bmp', 'image/tiff', 'Bitmap', 'DeviceIndependentBitmap')) {
+      try {
+        if (-not $Data.GetDataPresent($fmt)) { continue }
+        $img = Read-DragImage $Data $fmt
+        if ($img) {
+          if ($img.CanFreeze -and -not $img.IsFrozen) { $img.Freeze() }
+          Add-CanvasImage $img
+          $added++
+          break
+        }
+      } catch { }
+    }
+  }
+  return $added
 }
 
 function Hide-Picker {
@@ -1514,24 +1696,25 @@ $canvasViewport.Add_LostMouseCapture({
   $script:canvasPan = $null
 })
 
-$panel.AllowDrop = $true
-$panel.Add_DragOver({
+foreach ($el in @($win, $shell, $ball, $panel, $canvasHost, $canvasViewport, $canvasBoard, $imageViewer)) {
+  $el.AllowDrop = $true
+}
+$win.Add_DragOver({
   param($s, $e)
-  if ($e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) {
-    $e.Effects = [System.Windows.DragDropEffects]::Copy
-  } else {
-    $e.Effects = [System.Windows.DragDropEffects]::None
-  }
+  $ok = $false
+  try { $ok = Test-DragImageData $e.Data } catch { $ok = $false }
+  $e.Effects = if ($ok) { [System.Windows.DragDropEffects]::Copy } else { [System.Windows.DragDropEffects]::None }
   $e.Handled = $true
 })
-$panel.Add_Drop({
+$win.Add_Drop({
   param($s, $e)
-  $added = 0
-  if ($e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) {
-    $added = Add-ImageFileList ($e.Data.GetData([System.Windows.DataFormats]::FileDrop))
-  }
-  if ($added -gt 0) { Switch-View 'canvas' }
   $e.Handled = $true
+  $added = 0
+  try { $added = Add-FromDataObject $e.Data } catch { $added = 0 }
+  if ($added -gt 0) {
+    if (-not $script:isExpanded) { Set-Expanded -Open $true }
+    Switch-View 'canvas'
+  }
 })
 
 $dueToday.Add_Click({ Set-Due ([DateTime]::Today.ToString('yyyy-MM-dd')) })
