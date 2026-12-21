@@ -287,6 +287,8 @@ function Load-Settings {
   if (-not (Test-Path -LiteralPath $settingsFile)) { return }
   try {
     $s = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($settingsFile))
+    $script:largePanel = ($s.LargePanel -eq $true)
+    $script:stayOpen = ($s.StayOpen -eq $true)
     if ($s -and $null -ne $s.Left -and $null -ne $s.Top) {
       $script:ballLeft = [double]$s.Left
       $script:ballTop = [double]$s.Top
@@ -300,6 +302,8 @@ function Save-Settings {
     $json = ConvertTo-Json -InputObject ([pscustomobject]@{
       Left = [Math]::Round($script:ballLeft, 1)
       Top = [Math]::Round($script:ballTop, 1)
+      LargePanel = $script:largePanel
+      StayOpen = $script:stayOpen
     })
     [System.IO.File]::WriteAllText($settingsFile, $json, (New-Object System.Text.UTF8Encoding($false)))
   } catch { }
@@ -322,16 +326,54 @@ function Clamp-Ball {
   $script:ballTop = $pos[1]
 }
 
+$script:largePanel = $false
+$script:stayOpen = $false
+$script:menuOpen = $false
+$script:lastDrop = [DateTime]::MinValue
+$script:deletedCards = New-Object System.Collections.ArrayList
+Add-Type -AssemblyName System.Windows.Forms
+
 function Get-PanelPos {
-  $screenLeft = [System.Windows.SystemParameters]::VirtualScreenLeft
-  $screenWidth = [System.Windows.SystemParameters]::VirtualScreenWidth
-  if (($script:ballLeft + $BALL_SIZE / 2) -gt ($screenLeft + $screenWidth / 2)) {
-    $left = $script:ballLeft + $BALL_SIZE - $PANEL_W
-  } else {
-    $left = $script:ballLeft
+  $area = [System.Windows.SystemParameters]::WorkArea
+  try {
+    $handle = [System.Windows.Interop.WindowInteropHelper]::new($win).Handle
+    $screen = [System.Windows.Forms.Screen]::FromHandle($handle).WorkingArea
+    $matrix = [System.Windows.PresentationSource]::FromVisual($win).CompositionTarget.TransformFromDevice
+    $area = [System.Windows.Rect]::new(($screen.Left*$matrix.M11),($screen.Top*$matrix.M22),($screen.Width*$matrix.M11),($screen.Height*$matrix.M22))
+  } catch { }
+  $wide = 360.0
+  $high = 500.0
+  $scale = 1.0
+  if ($script:largePanel) {
+    $wide = 610.0
+    $high = 750.0
+    $scale = 1.22
   }
-  $top = $script:ballTop + $BALL_SIZE / 2 - $PANEL_H / 2
-  return Clamp-Rect $left $top $PANEL_W $PANEL_H
+  $script:PANEL_W = [Math]::Min($wide, ($area.Width - 24.0))
+  $script:PANEL_H = [Math]::Min($high, ($area.Height - 24.0))
+  $scale = [Math]::Min($scale,[Math]::Min(($PANEL_W/360.0),($PANEL_H/500.0)))
+  $panel.LayoutTransform = [System.Windows.Media.ScaleTransform]::new($scale,$scale)
+  $left = $script:ballLeft
+  if (($left + $BALL_SIZE/2) -gt ($area.Left + $area.Width/2)) { $left += $BALL_SIZE - $PANEL_W }
+  $top = $script:ballTop + ($BALL_SIZE - $PANEL_H)/2
+  $left = [Math]::Max(($area.Left+12.0),[Math]::Min($left,($area.Right-$PANEL_W-12.0)))
+  $top = [Math]::Max(($area.Top+12.0),[Math]::Min($top,($area.Bottom-$PANEL_H-12.0)))
+  return @($left,$top)
+}
+
+function Sync-PanelButtons {
+  $sizeBtn.Content = if ($script:largePanel) { '↙' } else { '↗' }
+  $sizeBtn.ToolTip = if ($script:largePanel) { '还原面板 (F11)' } else { '放大面板 (F11)' }
+  $stayBtn.Foreground = if ($script:stayOpen) { [System.Windows.Media.Brushes]::DodgerBlue } else { [System.Windows.Media.Brushes]::Gray }
+  $stayBtn.ToolTip = if ($script:stayOpen) { '取消固定，失焦后自动收起' } else { '固定面板，切换窗口时保持展开' }
+}
+
+function Toggle-PanelSize {
+  if (-not $script:isExpanded) { return }
+  $script:largePanel = -not $script:largePanel
+  Sync-PanelButtons
+  Set-Expanded -Open $true -Resize
+  Save-Settings
 }
 
 $xaml = @'
@@ -571,7 +613,7 @@ $xaml = @'
                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Grid>
 
-      <Grid x:Name="Panel" Visibility="Collapsed" Margin="16,14,16,12">
+      <Grid ClipToBounds="True" x:Name="Panel" Visibility="Collapsed" Margin="16,14,16,12">
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/>
@@ -584,6 +626,8 @@ $xaml = @'
           <TextBlock Text="todolist" FontSize="17" FontWeight="SemiBold" Foreground="#FF1C1C1E" VerticalAlignment="Center" Margin="4,0,0,0"/>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
             <TextBlock x:Name="Summary" FontSize="12" Foreground="#FF8E8E93" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <Button x:Name="StayBtn" Content="固定" Style="{StaticResource GhostButton}" Width="38" Height="28" Padding="0" FontSize="12"/>
+            <Button x:Name="SizeBtn" Content="↗" Style="{StaticResource GhostButton}" Width="30" Height="28" Padding="0" FontSize="17"/>
             <Button x:Name="CollapseBtn" Content="–" Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" FontSize="16"/>
           </StackPanel>
         </Grid>
@@ -632,7 +676,7 @@ $xaml = @'
 
         <Grid x:Name="CanvasHost" Grid.Row="2" Grid.RowSpan="3" Margin="0,8,0,0" Visibility="Collapsed" AllowDrop="True" Background="Transparent">
           <Border CornerRadius="14" Background="#E8FFFFFF" BorderBrush="#1A000000" BorderThickness="1" ClipToBounds="True">
-            <Grid x:Name="CanvasViewport" Background="Transparent" ClipToBounds="True">
+            <Grid x:Name="CanvasViewport" Focusable="True" Background="Transparent" ClipToBounds="True">
               <Canvas x:Name="CanvasBoard" Background="Transparent">
                 <Canvas.RenderTransform>
                   <TransformGroup>
@@ -641,9 +685,10 @@ $xaml = @'
                   </TransformGroup>
                 </Canvas.RenderTransform>
               </Canvas>
-              <TextBlock x:Name="CanvasHint" Text="Ctrl+V 粘贴截图 / 拖入图片文件&#x0a;滚轮缩放 · 拖动空白平移 · 双击图片放大" TextAlignment="Center" FontSize="12" Foreground="#FFAEAEB2" LineHeight="20" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+              <TextBlock x:Name="CanvasHint" Text="Ctrl+V 粘贴截图 / 拖入图片文件&#x0a;滚轮缩放单图 · 空白处拖动平移&#x0a;双击预览 · Ctrl+0 显示全部" TextAlignment="Center" FontSize="12" Foreground="#FFAEAEB2" LineHeight="20" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
             </Grid>
           </Border>
+          <Button x:Name="UndoBtn" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8" Visibility="Collapsed" Content="↶  撤销删除   Ctrl+Z" Background="#FF1565C0" Foreground="White" BorderThickness="0" Padding="10,5" FontSize="12" Cursor="Hand"/>
         </Grid>
 
         <Grid x:Name="Picker" Grid.Row="0" Grid.RowSpan="5" Visibility="Collapsed" Background="#B3FFFFFF">
@@ -763,7 +808,7 @@ $script:timer.Interval = [TimeSpan]::FromMilliseconds(16)
 $script:timer.Add_Tick({
   $a = $script:anim
   if (-not $a) { $script:timer.Stop(); return }
-  $p = [Math]::Min(1.0, $a.clock.Elapsed.TotalMilliseconds / 240.0)
+  $p = [Math]::Min(1.0, $a.clock.Elapsed.TotalMilliseconds / $a.duration)
   $e = 1 - [Math]::Pow(1 - $p, 3)
   $script:win.Width = $a.w0 + ($a.w1 - $a.w0) * $e
   $script:win.Height = $a.h0 + ($a.h1 - $a.h0) * $e
@@ -771,6 +816,9 @@ $script:timer.Add_Tick({
   $script:win.Top = $a.t0 + ($a.t1 - $a.t0) * $e
   $rad = $a.r0 + ($a.r1 - $a.r0) * $e
   $shell.CornerRadius = New-Object System.Windows.CornerRadius($rad)
+  $script:radius = $rad
+  if ($a.opening) { $panel.Opacity = [Math]::Max(0.0,[Math]::Min(1.0,($p-0.22)/0.58)) }
+  if (-not $script:isExpanded) { $ball.Opacity = [Math]::Min(1.0,$p*1.8) }
   if ($p -ge 1) {
     $script:anim = $null
     $script:timer.Stop()
@@ -778,8 +826,14 @@ $script:timer.Add_Tick({
 })
 
 function Set-Expanded {
-  param([bool]$Open)
-  if ($script:isExpanded -eq $Open) { return }
+  param([bool]$Open,[switch]$Resize)
+  if ($script:isExpanded -eq $Open -and -not $Resize) { return }
+  $script:foldTimer.Stop()
+  $duration = if ($Open) { 190.0 } else { 148.0 }
+  if ($Resize) { $duration = 165.0 }
+  if (-not [System.Windows.SystemParameters]::ClientAreaAnimation) { $duration = 1.0 }
+  if ($Open) { $panel.Opacity = if ($Resize) { 1.0 } else { 0.0 } }
+  else { $ball.Opacity = 0.0 }
   $script:isExpanded = $Open
 
   if ($Open) {
@@ -818,16 +872,19 @@ function Set-Expanded {
 
   $script:anim = @{
     clock = [System.Diagnostics.Stopwatch]::StartNew()
+    opening = ($Open -and -not $Resize); duration = $duration
     w0 = $win.Width; w1 = $w
     h0 = $win.Height; h1 = $h
     l0 = $win.Left; l1 = $left
     t0 = $win.Top; t1 = $top
     r0 = $script:radius; r1 = $r
   }
-  $script:radius = $r
+
   $script:timer.Start()
 
-  if ($Open -and $win.IsVisible) { $inputBox.Focus() }
+  if ($Open -and $win.IsVisible -and -not $Resize) {
+    if ($script:view -eq 'canvas') { [void]$canvasViewport.Focus() } else { [void]$inputBox.Focus() }
+  }
 }
 
 function Update-Summary {
@@ -892,7 +949,8 @@ function Save-Canvas {
     })
     $json = ConvertTo-Json -InputObject $data -Depth 3
     [System.IO.File]::WriteAllText($canvasFile, $json, (New-Object System.Text.UTF8Encoding($false)))
-  } catch { }
+    $script:canvasWriteFailed = $false
+  } catch { $script:canvasWriteFailed = $true; [System.Media.SystemSounds]::Beep.Play() }
 }
 
 function Update-CanvasHint {
@@ -911,9 +969,9 @@ function Get-CanvasPoint {
   param([System.Windows.Point]$P)
   $sx = $canvasScale.ScaleX
   $sy = $canvasScale.ScaleY
-  if ($sx -lt 0.01) { $sx = 1 }
-  if ($sy -lt 0.01) { $sy = 1 }
-  return New-Object System.Windows.Point((($P.X - $canvasTranslate.X) / $sx), (($P.Y - $canvasTranslate.Y) / $sy))
+  if ($sx -lt 0.009) { $sx = 1 }
+  if ($sy -lt 0.009) { $sy = 1 }
+  return [System.Windows.Point]::new((($P.X - $canvasTranslate.X) / $sx), (($P.Y - $canvasTranslate.Y) / $sy))
 }
 
 function Load-BitmapSource {
@@ -1034,6 +1092,60 @@ function Add-CanvasCard {
     $script:canvasDrag = $null
     if ($d.Moved) { Save-Canvas }
   })
+  $card.Height = $Rec.H
+  $card.ClipToBounds = $true
+  $del.Visibility = 'Collapsed'
+  $card.Add_MouseEnter({ param($sender,$evt) $sender.Child.Children[1].Visibility = 'Visible' })
+  $card.Add_MouseLeave({ param($sender,$evt) $sender.Child.Children[1].Visibility = 'Collapsed' })
+  $card.ToolTip = '滚轮缩放 · 双击预览 · 右键操作'
+  $menu = New-Object System.Windows.Controls.ContextMenu
+  $menu.Add_Opened({ $script:menuOpen = $true })
+  $menu.Add_Closed({ $script:menuOpen = $false })
+  foreach ($label in @('预览图片','复制图片','删除图片')) {
+    $entry = New-Object System.Windows.Controls.MenuItem
+    $entry.Header = $label
+    $entry.Tag = $Rec.Id
+    $entry.Padding = [System.Windows.Thickness]::new(8,5,16,5)
+    if ($label -eq '删除图片') { $entry.Foreground = [System.Windows.Media.Brushes]::Firebrick }
+    $entry.Add_Click({
+      param($sender,$evt)
+      $evt.Handled = $true
+      $target = Get-Card ([string]$sender.Tag)
+      if (-not $target) { return }
+      switch ($sender.Header) {
+        '删除图片' { Remove-CanvasCard $target.Id }
+        '预览图片' { Open-ImageViewer $target.Id }
+        '复制图片' { try { [System.Windows.Clipboard]::SetImage($target.Source) } catch { [System.Media.SystemSounds]::Beep.Play() } }
+      }
+    })
+    [void]$menu.Items.Add($entry)
+  }
+  $card.ContextMenu = $menu
+  $card.Add_MouseWheel({
+    param($s,$e)
+    if ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control) { return }
+    $e.Handled = $true
+    if ($script:canvasDrag -or $script:canvasPan) { return }
+    $r = Get-Card ([string]$s.Tag)
+    if (-not $r) { return }
+    $pt = $e.GetPosition($canvasBoard)
+    $w0 = [Math]::Max(1.0, $r.W - 2.0)
+    $h0 = [Math]::Max(1.0, $r.H - 2.0)
+    $long = [Math]::Max($w0,$h0)
+    $ratio = [Math]::Max(40.0,[Math]::Min(4096.0,$long * [Math]::Pow(1.12, $e.Delta / 120.0))) / $long
+    $r.X = $pt.X - 1 - ($pt.X - $r.X - 1) * $ratio
+    $r.Y = $pt.Y - 1 - ($pt.Y - $r.Y - 1) * $ratio
+    $r.W = 2 + $w0 * $ratio
+    $r.H = 2 + $h0 * $ratio
+    $s.Width = $r.W
+    $s.Height = $r.H
+    $s.Child.Children[0].Width = $r.W - 2
+    $s.Child.Children[0].Height = $r.H - 2
+    [System.Windows.Controls.Canvas]::SetLeft($s,$r.X)
+    [System.Windows.Controls.Canvas]::SetTop($s,$r.Y)
+    $script:resizeTimer.Stop()
+    $script:resizeTimer.Start()
+  })
   return $card
 }
 
@@ -1146,19 +1258,17 @@ function Add-CanvasImage {
   $vh = $canvasViewport.ActualHeight
   if ($vw -lt 20) { $vw = 326 }
   if ($vh -lt 20) { $vh = 300 }
-  $center = Get-CanvasPoint (New-Object System.Windows.Point(($vw / 2), ($vh / 2)))
-  $scale = [Math]::Min(200.0 / $w, 170.0 / $h)
-  if ($scale -gt 1.0) { $scale = 1.0 }
-  $dw = [Math]::Round($w * $scale)
-  $dh = [Math]::Round($h * $scale)
-  if ($dw -lt 40 -and $dh -lt 40) {
-    $f = 40.0 / [Math]::Max($dw, $dh)
-    $dw = [Math]::Round($dw * $f)
-    $dh = [Math]::Round($dh * $f)
-  }
-  $off = ($script:cards.Count % 6) * 18
-  $x = [Math]::Round($center.X - $dw / 2 + $off)
-  $y = [Math]::Round($center.Y - $dh / 2 + $off)
+  $anchor = [System.Windows.Point]::new($vw / 2, $vh / 2)
+  if ($null -ne $script:dropPoint) { $anchor = $script:dropPoint }
+  $center = Get-CanvasPoint $anchor
+  $scale = [Math]::Min(1.0, [Math]::Min(200.0 / $w, 170.0 / $h))
+  $scale = [Math]::Max($scale, 40.0 / [Math]::Max($w,$h)) / $script:zoom
+  $dw = 2.0 + [Math]::Max(1.0, $w * $scale)
+  $dh = 2.0 + [Math]::Max(1.0, $h * $scale)
+  $off = ($script:batchIndex % 6) * 18.0 / $script:zoom
+  $script:batchIndex++
+  $x = $center.X - $dw / 2 + $(if ($anchor.X -gt $vw/2) { -$off } else { $off })
+  $y = $center.Y - $dh / 2 + $(if ($anchor.Y -gt $vh/2) { -$off } else { $off })
   $rec = @{ Id = $id; File = $file; X = [double]$x; Y = [double]$y; W = [double]$dw; H = [double]$dh; Source = $frozen }
   $el = Add-CanvasCard -Rec $rec
   $rec.El = $el
@@ -1216,18 +1326,55 @@ function Load-Canvas {
   Update-CanvasHint
 }
 
+function Clear-DeletedCopy {
+  param($Entry)
+  if ($script:canvasWriteFailed -or $Entry.File -notmatch '^[a-fA-F0-9]{32}\.png$') { return }
+  foreach ($c in $script:cards) { if ($c.File -eq $Entry.File) { return } }
+  try {
+    $path = Join-Path $imagesDir $Entry.File
+    if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
+  } catch { }
+}
+
 function Remove-CanvasCard {
   param([string]$Id)
   $rec = Get-Card $Id
   if (-not $rec) { return }
-  [void]$script:cards.Remove($rec)
+  $index = $script:cards.IndexOf($rec)
+  $script:cards.RemoveAt($index)
   [void]$canvasBoard.Children.Remove($rec.El)
-  try {
-    $p = Join-Path $imagesDir $rec.File
-    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
-  } catch { }
   Save-Canvas
+  if ($script:canvasWriteFailed) {
+    $script:cards.Insert($index,$rec)
+    $canvasBoard.Children.Insert($index,$rec.El)
+    return
+  }
+  [void]$script:deletedCards.Add(@{Id=$Id; File=$rec.File; X=$rec.X; Y=$rec.Y; W=$rec.W; H=$rec.H; Index=$index})
+  if ($script:deletedCards.Count -gt 10) {
+    Clear-DeletedCopy $script:deletedCards[0]
+    $script:deletedCards.RemoveAt(0)
+  }
+  $undoBtn.Visibility = 'Visible'
   Update-CanvasHint
+}
+
+function Undo-CardDeletion {
+  $last = $script:deletedCards.Count - 1
+  if ($last -lt 0) { return }
+  $r = $script:deletedCards[$last]
+  try {
+    $r.Source = Load-BitmapSource (Join-Path $imagesDir $r.File)
+    $r.El = Add-CanvasCard -Rec $r
+    [System.Windows.Controls.Canvas]::SetLeft($r.El,$r.X)
+    [System.Windows.Controls.Canvas]::SetTop($r.El,$r.Y)
+  } catch { return }
+  $at = [Math]::Min([int]$r.Index,$script:cards.Count)
+  $canvasBoard.Children.Insert($at,$r.El)
+  $script:cards.Insert($at,$r)
+  $script:deletedCards.RemoveAt($last)
+  if ($script:deletedCards.Count -eq 0) { $undoBtn.Visibility = 'Collapsed' }
+  Update-CanvasHint
+  Save-Canvas
 }
 
 function Open-ImageViewer {
@@ -1299,46 +1446,70 @@ function Add-ImageFileList {
   return $added
 }
 
-function Test-ClipboardPasteableImage {
+$script:resizeTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:resizeTimer.Interval = [TimeSpan]::FromMilliseconds(250)
+$script:resizeTimer.Add_Tick({ $script:resizeTimer.Stop(); Save-Canvas })
+
+function Fit-Board {
+  $z = 1.0
+  $tx = $ty = 0.0
+  if ($script:cards.Count -gt 0) {
+    $x1 = $y1 = [double]::PositiveInfinity
+    $x2 = $y2 = [double]::NegativeInfinity
+    foreach ($r in $script:cards) {
+      $x1 = [Math]::Min($x1,$r.X)
+      $x2 = [Math]::Max($x2,($r.X + $r.W))
+      $y1 = [Math]::Min($y1,$r.Y)
+      $y2 = [Math]::Max($y2,($r.Y + $r.H))
+    }
+    $vw = $canvasViewport.ActualWidth
+    $vh = $canvasViewport.ActualHeight
+    $z = [Math]::Max(0.01,[Math]::Min(1.0,[Math]::Min((($vw-28)/($x2-$x1)),(($vh-28)/($y2-$y1)))))
+    $tx = ($vw - ($x1+$x2)*$z)/2
+    $ty = ($vh - ($y1+$y2)*$z)/2
+  }
+  $script:zoom = $z
+  $canvasScale.ScaleX = $z
+  $canvasScale.ScaleY = $z
+  $canvasTranslate.X = $tx
+  $canvasTranslate.Y = $ty
+}
+
+function Import-Pictures {
+  param($Data, $Point)
+  $script:lastDrop = [DateTime]::UtcNow
+  $script:dropPoint = $Point
+  $script:batchIndex = 0
+  if ($null -eq $Point) { $script:batchIndex = $script:cards.Count % 4 }
+  $before = $script:cards.Count
+  try { [void](Add-FromDataObject $Data) } catch { }
+  finally { $script:dropPoint = $null }
+  if ($script:cards.Count -le $before) { return $false }
+  Hide-Picker
+  Close-ImageViewer
+  if (-not $script:isExpanded) { Set-Expanded -Open $true }
+  Switch-View 'canvas'
+  [void]$win.Activate()
+  [void]$canvasViewport.Focus()
+  return $true
+}
+
+function Add-ClipboardImages {
   try {
-    if ([System.Windows.Clipboard]::ContainsImage()) { return $true }
-    if ([System.Windows.Clipboard]::ContainsData('PNG')) { return $true }
-    if (-not [System.Windows.Clipboard]::ContainsText() -and [System.Windows.Clipboard]::ContainsFileDropList()) {
-      foreach ($f in [System.Windows.Clipboard]::GetFileDropList()) {
-        if ($f -and ($imageExts -contains [System.IO.Path]::GetExtension([string]$f).ToLowerInvariant())) { return $true }
+    $obj = [System.Windows.Clipboard]::GetDataObject()
+    if ($obj -and (Test-DragImageData $obj)) {
+      if (Import-Pictures $obj $null) { return $true }
+    }
+    if ([System.Windows.Clipboard]::ContainsImage()) {
+      $bitmap = [System.Windows.Clipboard]::GetImage()
+      if ($bitmap) {
+        $obj = New-Object System.Windows.DataObject
+        $obj.SetImage($bitmap)
+        return (Import-Pictures $obj $null)
       }
     }
   } catch { }
   return $false
-}
-
-function Add-ClipboardImages {
-  $added = 0
-  try {
-    $img = $null
-    foreach ($fmt in @('PNG', 'image/png')) {
-      try {
-        if (-not [System.Windows.Clipboard]::ContainsData($fmt)) { continue }
-        $raw = [System.Windows.Clipboard]::GetData($fmt)
-        if ($raw -is [System.IO.Stream] -and $raw.CanSeek) { $raw.Position = 0 }
-        $img = Read-StreamImage $raw
-        if ($img) { break }
-      } catch { }
-    }
-    if (-not $img -and [System.Windows.Clipboard]::ContainsImage()) {
-      $img = [System.Windows.Clipboard]::GetImage()
-    }
-    if ($img) {
-      if ($img.CanFreeze -and -not $img.IsFrozen) { $img.Freeze() }
-      Add-CanvasImage $img
-      $added++
-    }
-    if ($added -eq 0 -and [System.Windows.Clipboard]::ContainsFileDropList()) {
-      $added = Add-ImageFileList ([System.Windows.Clipboard]::GetFileDropList())
-    }
-  } catch { }
-  if ($added -gt 0) { Switch-View 'canvas' }
-  return ($added -gt 0)
 }
 
 function Test-DragImageData {
@@ -1364,6 +1535,7 @@ function Read-DragImage {
   try { $raw = $Data.GetData($Fmt) } catch { return $null }
   if (-not $raw) { return $null }
   if ($raw -is [System.IO.Stream] -and $raw.CanSeek) { $raw.Position = 0 }
+  if ($raw -is [System.Windows.Media.Imaging.BitmapSource]) { return $raw }
   $img = Read-StreamImage $raw
   if (-not $img -and ($Fmt -eq 'DeviceIndependentBitmap' -or $Fmt -eq 'Bitmap')) {
     $bytes = $null
@@ -1452,11 +1624,11 @@ function Update-DragVisual {
 }
 
 $ball.Add_MouseLeftButtonDown({
-  if ($script:isExpanded) { return }
+  if ($script:isExpanded -or $script:anim) { return }
   $l = $win.Left
   $t = $win.Top
   try { $win.DragMove() } catch { return }
-  if ([Math]::Abs($win.Left - $l) -lt 2 -and [Math]::Abs($win.Top - $t) -lt 2) {
+  if ([Math]::Abs($win.Left - $l) -le [System.Windows.SystemParameters]::MinimumHorizontalDragDistance -and [Math]::Abs($win.Top - $t) -le [System.Windows.SystemParameters]::MinimumVerticalDragDistance) {
     Set-Expanded -Open $true
     return
   }
@@ -1469,6 +1641,7 @@ $ball.Add_MouseLeftButtonDown({
 })
 
 function Invoke-PanelDrag {
+  if ($script:anim) { return }
   $l = $win.Left
   $t = $win.Top
   try { $win.DragMove() } catch { return }
@@ -1476,9 +1649,11 @@ function Invoke-PanelDrag {
   $script:ballLeft += $win.Left - $l
   $script:ballTop += $win.Top - $t
   Clamp-Ball
-  $pos = Get-PanelPos
+  $pos = Clamp-Rect ($win.Left + $PAD) ($win.Top + $PAD) $PANEL_W $PANEL_H
   $win.Left = $pos[0] - $PAD
   $win.Top = $pos[1] - $PAD
+  $script:ballLeft = [Math]::Max($pos[0],[Math]::Min($script:ballLeft,($pos[0]+$PANEL_W-$BALL_SIZE)))
+  $script:ballTop = [Math]::Max($pos[1],[Math]::Min($script:ballTop,($pos[1]+$PANEL_H-$BALL_SIZE)))
   Save-Settings
 }
 
@@ -1499,7 +1674,38 @@ $shell.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [
 })
 
 $collapseBtn.Add_Click({ Set-Expanded -Open $false })
-$win.Add_Deactivated({ Set-Expanded -Open $false })
+$sizeBtn = $win.FindName('SizeBtn')
+$stayBtn = $win.FindName('StayBtn')
+$undoBtn = $win.FindName('UndoBtn')
+$sizeBtn.Add_Click({ Toggle-PanelSize })
+$stayBtn.Add_Click({
+  $script:stayOpen = -not $script:stayOpen
+  $script:foldTimer.Stop()
+  Sync-PanelButtons
+  Save-Settings
+})
+$undoBtn.Add_Click({ Undo-CardDeletion })
+$script:foldTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:foldTimer.Interval = [TimeSpan]::FromMilliseconds(420)
+$script:foldTimer.Add_Tick({
+  if ($win.IsActive -or $script:stayOpen -or -not $script:isExpanded) {
+    $script:foldTimer.Stop()
+    return
+  }
+  if ($script:menuOpen -or [System.Windows.Input.Mouse]::Captured -or
+      [System.Windows.Input.Mouse]::LeftButton -eq 'Pressed' -or
+      ([DateTime]::UtcNow - $script:lastDrop).TotalMilliseconds -lt 700) { return }
+  $script:foldTimer.Stop()
+  Set-Expanded -Open $false
+})
+$win.Add_Activated({ $script:foldTimer.Stop() })
+$win.Add_Deactivated({
+  if ($script:isExpanded -and -not $script:stayOpen) {
+    $script:foldTimer.Stop()
+    $script:foldTimer.Start()
+  }
+})
+$win.Add_Closed({ $script:foldTimer.Stop(); $script:timer.Stop() })
 
 $addBtn.Add_Click({ Add-FromInput })
 $inputBox.Add_KeyDown({
@@ -1628,12 +1834,26 @@ $imageViewer.Add_MouseLeftButtonDown({
 $win.Add_PreviewKeyDown({
   param($s, $e)
   $key = $e.Key
+  if ($script:isExpanded -and $key -eq 'F11') {
+    $e.Handled = $true
+    if (-not $e.IsRepeat) { Toggle-PanelSize }
+    return
+  }
+  if ($script:view -eq 'canvas' -and $key -eq 'Z' -and [System.Windows.Input.Keyboard]::Modifiers -eq 'Control' -and -not $imageViewer.IsVisible) {
+    $e.Handled = $true
+    if (-not $e.IsRepeat) { Undo-CardDeletion }
+    return
+  }
+  if ($script:view -eq 'canvas' -and ($key -eq 'D0' -or $key -eq 'NumPad0') -and ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control)) {
+    Close-ImageViewer
+    Fit-Board
+    $e.Handled = $true
+    return
+  }
   if ($key -eq [System.Windows.Input.Key]::V) {
     $mods = [System.Windows.Input.Keyboard]::Modifiers
     if (($mods -band [System.Windows.Input.ModifierKeys]::Control) -eq [System.Windows.Input.ModifierKeys]::Control) {
-      if (Test-ClipboardPasteableImage) {
-        if (Add-ClipboardImages) { $e.Handled = $true }
-      }
+      if (Add-ClipboardImages) { $e.Handled = $true }
     }
     return
   }
@@ -1641,7 +1861,10 @@ $win.Add_PreviewKeyDown({
     if ($imageViewer.Visibility -eq [System.Windows.Visibility]::Visible) {
       Close-ImageViewer
       $e.Handled = $true
-    } elseif ($script:isExpanded -and $script:view -eq 'canvas') {
+    } elseif ($picker.IsVisible) {
+      Hide-Picker
+      $e.Handled = $true
+    } elseif ($script:isExpanded) {
       Set-Expanded -Open $false
       $e.Handled = $true
     }
@@ -1654,8 +1877,8 @@ $canvasViewport.Add_MouseWheel({
   if ($imageViewer.Visibility -eq [System.Windows.Visibility]::Visible) { return }
   $p = $e.GetPosition($canvasViewport)
   $old = $script:zoom
-  $f = if ($e.Delta -gt 0) { 1.12 } else { 1 / 1.12 }
-  $new = [Math]::Max(0.35, [Math]::Min(3.0, $old * $f))
+  $f = [Math]::Pow(1.12,$e.Delta / 120.0)
+  $new = [Math]::Max(0.01, [Math]::Min(3.0, $old * $f))
   if ([Math]::Abs($new - $old) -lt 0.0001) { $e.Handled = $true; return }
   $script:zoom = $new
   $canvasScale.ScaleX = $new
@@ -1699,22 +1922,27 @@ $canvasViewport.Add_LostMouseCapture({
 foreach ($el in @($win, $shell, $ball, $panel, $canvasHost, $canvasViewport, $canvasBoard, $imageViewer)) {
   $el.AllowDrop = $true
 }
-$win.Add_DragOver({
-  param($s, $e)
-  $ok = $false
-  try { $ok = Test-DragImageData $e.Data } catch { $ok = $false }
-  $e.Effects = if ($ok) { [System.Windows.DragDropEffects]::Copy } else { [System.Windows.DragDropEffects]::None }
+$previewImageDrag = {
+  param($s,$e)
+  if (-not (Test-DragImageData $e.Data)) { return }
+  $script:lastDrop = [DateTime]::UtcNow
+  $e.Effects = $e.AllowedEffects -band [System.Windows.DragDropEffects]::Copy
   $e.Handled = $true
-})
-$win.Add_Drop({
-  param($s, $e)
+}
+$win.Add_PreviewDragEnter($previewImageDrag)
+$win.Add_PreviewDragOver($previewImageDrag)
+$win.Add_PreviewDrop({
+  param($s,$e)
+  if (-not (Test-DragImageData $e.Data)) { return }
   $e.Handled = $true
-  $added = 0
-  try { $added = Add-FromDataObject $e.Data } catch { $added = 0 }
-  if ($added -gt 0) {
-    if (-not $script:isExpanded) { Set-Expanded -Open $true }
-    Switch-View 'canvas'
+  $e.Effects = [System.Windows.DragDropEffects]::None
+  if (-not ($e.AllowedEffects -band [System.Windows.DragDropEffects]::Copy)) { return }
+  $point = $null
+  if ($canvasViewport.IsVisible) {
+    $p = $e.GetPosition($canvasViewport)
+    if ($p.X -ge 0 -and $p.X -le $canvasViewport.ActualWidth -and $p.Y -ge 0 -and $p.Y -le $canvasViewport.ActualHeight) { $point = $p }
   }
+  if (Import-Pictures $e.Data $point) { $e.Effects = [System.Windows.DragDropEffects]::Copy }
 })
 
 $dueToday.Add_Click({ Set-Due ([DateTime]::Today.ToString('yyyy-MM-dd')) })
@@ -1745,7 +1973,24 @@ $quitBtn.Add_Click({ $win.Close() })
 
 Load-Todos
 Load-Settings
+Sync-PanelButtons
 Load-Canvas
+$viewFile = Join-Path $dataDir 'canvas-view.json'
+if ($script:cards.Count -and (Test-Path -LiteralPath $viewFile)) {
+  try {
+    $v = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($viewFile))
+    $vz = [double]$v.Zoom
+    $vx = [double]$v.X
+    $vy = [double]$v.Y
+    if ($vz -ge 0.01 -and $vz -le 3 -and [Math]::Abs($vx) -lt 1e7 -and [Math]::Abs($vy) -lt 1e7) {
+      $script:zoom = $vz
+      $canvasScale.ScaleX = $vz
+      $canvasScale.ScaleY = $vz
+      $canvasTranslate.X = $vx
+      $canvasTranslate.Y = $vy
+    }
+  } catch { }
+}
 Update-Summary
 Switch-View 'todo'
 
@@ -1761,7 +2006,13 @@ $win.Top = $script:ballTop - $PAD
 try {
   $null = $win.ShowDialog()
 } finally {
+  if ($script:resizeTimer.IsEnabled) { $script:resizeTimer.Stop(); Save-Canvas }
   Save-Todos
   Save-Settings
+  try {
+    $viewData = @{Zoom=$script:zoom; X=$canvasTranslate.X; Y=$canvasTranslate.Y}
+    [IO.File]::WriteAllText($viewFile,(ConvertTo-Json -InputObject $viewData))
+  } catch { }
+  foreach ($removed in $script:deletedCards) { Clear-DeletedCopy $removed }
   try { $mutex.ReleaseMutex() } catch { }
 }
