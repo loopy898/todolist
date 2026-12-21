@@ -12,6 +12,7 @@ public class TodoItem : INotifyPropertyChanged
     private string _id;
     private string _text;
     private bool _done;
+    private bool _crossed;
     private int _priority;
     private string _due;
     private bool _pinned;
@@ -44,7 +45,23 @@ public class TodoItem : INotifyPropertyChanged
         set
         {
             _done = value;
+            if (value && _crossed) { _crossed = false; Raise("Crossed"); }
             Raise("Done");
+            Raise("DueLabel");
+            Raise("DueColor");
+            Raise("DueBg");
+            Raise("IsOverdue");
+        }
+    }
+
+    public bool Crossed
+    {
+        get { return _crossed; }
+        set
+        {
+            _crossed = value;
+            if (value && _done) { _done = false; Raise("Done"); }
+            Raise("Crossed");
             Raise("DueLabel");
             Raise("DueColor");
             Raise("DueBg");
@@ -102,7 +119,7 @@ public class TodoItem : INotifyPropertyChanged
         {
             DateTime d;
             int diff;
-            if (_done || !TryGetDue(out d, out diff)) { return false; }
+            if (_done || _crossed || !TryGetDue(out d, out diff)) { return false; }
             return diff < 0;
         }
     }
@@ -161,7 +178,7 @@ public class TodoItem : INotifyPropertyChanged
         {
             DateTime d;
             int diff;
-            if (!TryGetDue(out d, out diff) || _done) { return "#FFAEAEB2"; }
+            if (!TryGetDue(out d, out diff) || _done || _crossed) { return "#FFAEAEB2"; }
             if (diff < 0) { return "#FFFF3B30"; }
             if (diff <= 1) { return "#FFFF9500"; }
             return "#FF8E8E93";
@@ -174,7 +191,7 @@ public class TodoItem : INotifyPropertyChanged
         {
             DateTime d;
             int diff;
-            if (!TryGetDue(out d, out diff) || _done) { return "#0D000000"; }
+            if (!TryGetDue(out d, out diff) || _done || _crossed) { return "#0D000000"; }
             if (diff < 0) { return "#1FFF3B30"; }
             if (diff <= 1) { return "#1FFF9500"; }
             return "#14000000";
@@ -210,15 +227,18 @@ if (-not $created) { return }
 $dataDir = Join-Path $env:APPDATA 'todolist'
 $dataFile = Join-Path $dataDir 'todos.json'
 $settingsFile = Join-Path $dataDir 'settings.json'
+$imagesDir = Join-Path $dataDir 'images'
+$canvasFile = Join-Path $dataDir 'canvas.json'
+$imageExts = @('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tif', '.tiff', '.ico')
 $todos = New-Object 'System.Collections.ObjectModel.ObservableCollection[TodoItem]'
 
 function New-TodoItem {
-  param([string]$Text, [bool]$Done = $false, [string]$Id, [int]$Priority = 0, [string]$Due, [bool]$Pinned = $false)
+  param([string]$Text, [bool]$Done = $false, [bool]$Crossed = $false, [string]$Id, [int]$Priority = 0, [string]$Due, [bool]$Pinned = $false)
   if (-not $Id) { $Id = [Guid]::NewGuid().ToString('N') }
   $item = New-Object TodoItem
   $item.Id = $Id
   $item.Text = $Text
-  $item.Done = $Done
+  if ($Done) { $item.Done = $true } elseif ($Crossed) { $item.Crossed = $true }
   $item.Priority = $Priority
   $item.Due = $Due
   $item.Pinned = $Pinned
@@ -239,7 +259,10 @@ function Load-Todos {
       if ($null -ne $t.Priority) { $prio = [int]$t.Priority }
       $due = $null
       if ($t.Due) { $due = [string]$t.Due }
-      $item = New-TodoItem -Text $text -Done ([bool]$t.Done) -Id ([string]$t.Id) -Priority $prio -Due $due -Pinned ([bool]$t.Pinned)
+      $isDone = [bool]$t.Done
+      $isCrossed = $false
+      if (-not $isDone) { $isCrossed = [bool]$t.Crossed }
+      $item = New-TodoItem -Text $text -Done $isDone -Crossed $isCrossed -Id ([string]$t.Id) -Priority $prio -Due $due -Pinned ([bool]$t.Pinned)
       if ($item.Pinned) { $pinned.Add($item) } else { $normal.Add($item) }
     }
     foreach ($x in $pinned) { $todos.Add($x) }
@@ -251,7 +274,7 @@ function Save-Todos {
   try {
     if (-not (Test-Path -LiteralPath $dataDir)) { New-Item -ItemType Directory -Path $dataDir | Out-Null }
     $data = @($todos | ForEach-Object {
-      [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Priority = $_.Priority; Due = $_.Due; Pinned = $_.Pinned }
+      [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Crossed = $_.Crossed; Priority = $_.Priority; Due = $_.Due; Pinned = $_.Pinned }
     })
     $json = ConvertTo-Json -InputObject $data -Depth 3
     [System.IO.File]::WriteAllText($dataFile, $json, (New-Object System.Text.UTF8Encoding($false)))
@@ -387,6 +410,27 @@ $xaml = @'
       </Setter>
     </Style>
 
+    <Style x:Key="TabButton" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="#FF8E8E93"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bg" CornerRadius="8" Background="{TemplateBinding Background}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bg" Property="Opacity" Value="0.85"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <Style x:Key="BubbleCheck" TargetType="CheckBox">
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
@@ -403,7 +447,9 @@ $xaml = @'
                   <Border x:Name="Ring" CornerRadius="11" BorderThickness="2" BorderBrush="#FFC7C7CC" Background="#FFFFFFFF"/>
                   <Path x:Name="Tick" Data="M 5.5,11.5 L 9.5,15.5 L 16.5,7" Stroke="White" StrokeThickness="2.4"
                         StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                        StrokeDashArray="18" StrokeDashOffset="18" Opacity="0"/>
+                        StrokeDashArray="18" StrokeDashOffset="0" Opacity="0"/>
+                  <Path x:Name="Cross" Data="M 7,7 L 15,15 M 15,7 L 7,15" Stroke="White" StrokeThickness="2.2"
+                        StrokeStartLineCap="Round" StrokeEndLineCap="Round" Opacity="0"/>
                 </Grid>
                 <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Top">
                   <TextBlock x:Name="Text" Text="{TemplateBinding Content}" TextWrapping="Wrap" FontSize="14" Foreground="#FF1C1C1E"/>
@@ -427,28 +473,19 @@ $xaml = @'
                 <Setter TargetName="Row" Property="Background" Value="#F5FFFFFF"/>
                 <Setter TargetName="Meta" Property="Visibility" Value="Visible"/>
               </Trigger>
-              <Trigger Property="IsChecked" Value="True">
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="Tick" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.05"/>
-                      <DoubleAnimation Storyboard.TargetName="Tick" Storyboard.TargetProperty="StrokeDashOffset" From="18" To="0" Duration="0:0:0.28"/>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="Tick" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.1"/>
-                      <DoubleAnimation Storyboard.TargetName="Tick" Storyboard.TargetProperty="StrokeDashOffset" To="18" Duration="0:0:0.1"/>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
+              <DataTrigger Binding="{Binding Done}" Value="True">
                 <Setter TargetName="Ring" Property="Background" Value="#FF0A84FF"/>
                 <Setter TargetName="Ring" Property="BorderBrush" Value="#FF0A84FF"/>
+                <Setter TargetName="Tick" Property="Opacity" Value="1"/>
                 <Setter TargetName="Text" Property="TextDecorations" Value="Strikethrough"/>
                 <Setter TargetName="Text" Property="Foreground" Value="#FF8E8E93"/>
-              </Trigger>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding Crossed}" Value="True">
+                <Setter TargetName="Ring" Property="Background" Value="#FFFF3B30"/>
+                <Setter TargetName="Ring" Property="BorderBrush" Value="#FFFF3B30"/>
+                <Setter TargetName="Cross" Property="Opacity" Value="1"/>
+                <Setter TargetName="Text" Property="Foreground" Value="#FF8E8E93"/>
+              </DataTrigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -457,7 +494,7 @@ $xaml = @'
 
     <DataTemplate x:Key="TodoTemplate">
       <Grid x:Name="RowGrid" Margin="0,0,0,8">
-        <CheckBox x:Name="Check" Style="{StaticResource BubbleCheck}" Content="{Binding Text}" IsChecked="{Binding Done, Mode=TwoWay}"/>
+        <CheckBox x:Name="Check" Style="{StaticResource BubbleCheck}" Content="{Binding Text}" ToolTip="点击切换：未标记 → 已完成(勾) → 未完成(叉)"/>
         <Border x:Name="Grip" Width="16" Height="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8,5,0,0"
                 Background="Transparent" Cursor="SizeAll">
           <Grid Width="7" Height="13" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
@@ -538,6 +575,7 @@ $xaml = @'
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
           <RowDefinition Height="*"/>
           <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -550,7 +588,18 @@ $xaml = @'
           </StackPanel>
         </Grid>
 
-        <Grid Grid.Row="1" Margin="0,12,0,0">
+        <Border Grid.Row="1" Margin="0,8,0,0" Height="28" CornerRadius="10" Background="#14000000">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Button x:Name="TabTodo" Grid.Column="0" Content="待办清单" Style="{StaticResource TabButton}" Margin="2"/>
+            <Button x:Name="TabCanvas" Grid.Column="1" Content="图片画布" Style="{StaticResource TabButton}" Margin="2"/>
+          </Grid>
+        </Border>
+
+        <Grid x:Name="InputRow" Grid.Row="2" Margin="0,8,0,0">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
@@ -566,7 +615,7 @@ $xaml = @'
           <Button x:Name="AddBtn" Grid.Column="1" Content="添加" Style="{StaticResource AccentButton}" Width="64" Height="38" Margin="8,0,0,0" FontSize="14"/>
         </Grid>
 
-        <Grid Grid.Row="2" Margin="0,12,0,0">
+        <Grid x:Name="ItemsRow" Grid.Row="3" Margin="0,10,0,0">
           <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
             <ItemsControl x:Name="Items" ItemTemplate="{StaticResource TodoTemplate}"/>
           </ScrollViewer>
@@ -574,14 +623,30 @@ $xaml = @'
                      HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
         </Grid>
 
-        <Grid Grid.Row="3" Margin="0,8,0,0">
+        <Grid x:Name="FooterRow" Grid.Row="4" Margin="0,8,0,0">
           <Button x:Name="QuitBtn" Content="退出" Style="{StaticResource GhostButton}" HorizontalAlignment="Left"
                   Height="28" Padding="10,0" FontSize="12" Foreground="#FF8E8E93"/>
           <Button x:Name="ClearBtn" Content="清除已完成" Style="{StaticResource GhostButton}" HorizontalAlignment="Right"
                   Height="28" Padding="10,0" FontSize="12" Foreground="#FF0A84FF" Visibility="Collapsed"/>
         </Grid>
 
-        <Grid x:Name="Picker" Grid.Row="0" Grid.RowSpan="4" Visibility="Collapsed" Background="#B3FFFFFF">
+        <Grid x:Name="CanvasHost" Grid.Row="2" Grid.RowSpan="3" Margin="0,8,0,0" Visibility="Collapsed" AllowDrop="True" Background="Transparent">
+          <Border CornerRadius="14" Background="#E8FFFFFF" BorderBrush="#1A000000" BorderThickness="1" ClipToBounds="True">
+            <Grid x:Name="CanvasViewport" Background="Transparent" ClipToBounds="True">
+              <Canvas x:Name="CanvasBoard" Background="Transparent">
+                <Canvas.RenderTransform>
+                  <TransformGroup>
+                    <ScaleTransform x:Name="CanvasScale" ScaleX="1" ScaleY="1"/>
+                    <TranslateTransform x:Name="CanvasTranslate" X="0" Y="0"/>
+                  </TransformGroup>
+                </Canvas.RenderTransform>
+              </Canvas>
+              <TextBlock x:Name="CanvasHint" Text="Ctrl+V 粘贴截图 / 拖入图片文件&#x0a;滚轮缩放 · 拖动空白平移 · 双击图片放大" TextAlignment="Center" FontSize="12" Foreground="#FFAEAEB2" LineHeight="20" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            </Grid>
+          </Border>
+        </Grid>
+
+        <Grid x:Name="Picker" Grid.Row="0" Grid.RowSpan="5" Visibility="Collapsed" Background="#B3FFFFFF">
           <Border Width="268" VerticalAlignment="Center" HorizontalAlignment="Center" CornerRadius="18" Background="#FFFFFFFF"
                   BorderBrush="#1A000000" BorderThickness="1" Padding="16">
             <Border.Effect>
@@ -624,6 +689,13 @@ $xaml = @'
             </StackPanel>
           </Border>
         </Grid>
+
+        <Grid x:Name="ImageViewer" Grid.Row="0" Grid.RowSpan="5" Visibility="Collapsed" Background="#B3000000" Cursor="Hand">
+          <Border Background="#F21C1C1E" CornerRadius="14" Margin="10,10,10,28" Padding="6">
+            <Image x:Name="ViewerImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+          </Border>
+          <TextBlock Text="点击任意处关闭" FontSize="11" Foreground="#CCFFFFFF" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,9" IsHitTestVisible="False"/>
+        </Grid>
       </Grid>
     </Grid>
   </Border>
@@ -657,6 +729,19 @@ $duePlaceholder = $win.FindName('DuePlaceholder')
 $dueApply = $win.FindName('DueApply')
 $dueCancel = $win.FindName('DueCancel')
 $pickerHint = $win.FindName('PickerHint')
+$tabTodo = $win.FindName('TabTodo')
+$tabCanvas = $win.FindName('TabCanvas')
+$inputRow = $win.FindName('InputRow')
+$itemsRow = $win.FindName('ItemsRow')
+$footerRow = $win.FindName('FooterRow')
+$canvasHost = $win.FindName('CanvasHost')
+$canvasViewport = $win.FindName('CanvasViewport')
+$canvasBoard = $win.FindName('CanvasBoard')
+$canvasScale = $win.FindName('CanvasScale')
+$canvasTranslate = $win.FindName('CanvasTranslate')
+$canvasHint = $win.FindName('CanvasHint')
+$imageViewer = $win.FindName('ImageViewer')
+$viewerImage = $win.FindName('ViewerImage')
 
 $items.ItemsSource = $todos
 
@@ -667,6 +752,11 @@ $script:radius = $BALL_R
 $script:dragItem = $null
 $script:dragIndex = -1
 $script:pickItem = $null
+$script:view = 'todo'
+$script:cards = New-Object System.Collections.ArrayList
+$script:zoom = 1.0
+$script:canvasDrag = $null
+$script:canvasPan = $null
 
 $script:timer = New-Object System.Windows.Threading.DispatcherTimer
 $script:timer.Interval = [TimeSpan]::FromMilliseconds(16)
@@ -704,9 +794,19 @@ function Set-Expanded {
   } else {
     Clamp-Ball
     Hide-Picker
+    Close-ImageViewer
     if ($items.IsMouseCaptured) { $items.ReleaseMouseCapture() }
     $script:dragItem = $null
     $script:dragIndex = -1
+    if ($script:canvasDrag) {
+      $cd = Get-Card $script:canvasDrag.Id
+      $cMoved = $script:canvasDrag.Moved
+      $script:canvasDrag = $null
+      if ($cd -and $cd.El -and $cd.El.IsMouseCaptured) { $cd.El.ReleaseMouseCapture() }
+      if ($cMoved) { Save-Canvas }
+    }
+    if ($canvasViewport.IsMouseCaptured) { $canvasViewport.ReleaseMouseCapture() }
+    $script:canvasPan = $null
     $w = $BALL_SIZE + 2 * $PAD
     $h = $BALL_SIZE + 2 * $PAD
     $left = $script:ballLeft - $PAD
@@ -768,6 +868,364 @@ function Add-FromInput {
   Save-Todos
   Update-Summary
   $scroller.ScrollToEnd()
+}
+
+function Toggle-TodoState {
+  param([TodoItem]$Todo)
+  if ($Todo.Done) {
+    $Todo.Done = $false
+    $Todo.Crossed = $true
+  } elseif ($Todo.Crossed) {
+    $Todo.Crossed = $false
+  } else {
+    $Todo.Done = $true
+  }
+  Save-Todos
+  Update-Summary
+}
+
+function Save-Canvas {
+  try {
+    if (-not (Test-Path -LiteralPath $dataDir)) { New-Item -ItemType Directory -Path $dataDir | Out-Null }
+    $data = @($script:cards | ForEach-Object {
+      [pscustomobject]@{ Id = $_.Id; File = $_.File; X = [Math]::Round($_.X, 1); Y = [Math]::Round($_.Y, 1); W = [Math]::Round($_.W, 1); H = [Math]::Round($_.H, 1) }
+    })
+    $json = ConvertTo-Json -InputObject $data -Depth 3
+    [System.IO.File]::WriteAllText($canvasFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+  } catch { }
+}
+
+function Update-CanvasHint {
+  $canvasHint.Visibility = if ($script:cards.Count -eq 0) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+}
+
+function Get-Card {
+  param([string]$Id)
+  foreach ($c in $script:cards) {
+    if ($c.Id -eq $Id) { return $c }
+  }
+  return $null
+}
+
+function Get-CanvasPoint {
+  param([System.Windows.Point]$P)
+  $sx = $canvasScale.ScaleX
+  $sy = $canvasScale.ScaleY
+  if ($sx -lt 0.01) { $sx = 1 }
+  if ($sy -lt 0.01) { $sy = 1 }
+  return New-Object System.Windows.Point((($P.X - $canvasTranslate.X) / $sx), (($P.Y - $canvasTranslate.Y) / $sy))
+}
+
+function Load-BitmapSource {
+  param([string]$Path)
+  $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+  $bmp.BeginInit()
+  $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+  $bmp.UriSource = New-Object System.Uri($Path)
+  $bmp.EndInit()
+  $bmp.Freeze()
+  return $bmp
+}
+
+function Add-CanvasCard {
+  param([hashtable]$Rec)
+  $card = New-Object System.Windows.Controls.Border
+  $card.Width = $Rec.W
+  $card.CornerRadius = New-Object System.Windows.CornerRadius(10)
+  $card.Background = [System.Windows.Media.Brushes]::White
+  $card.BorderBrush = New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Color]::FromArgb(0x22, 0, 0, 0))
+  $card.BorderThickness = New-Object System.Windows.Thickness(1)
+  $card.Tag = [string]$Rec.Id
+  $card.Cursor = [System.Windows.Input.Cursors]::SizeAll
+  $fx = New-Object System.Windows.Media.Effects.DropShadowEffect
+  $fx.BlurRadius = 12
+  $fx.ShadowDepth = 3
+  $fx.Direction = 270
+  $fx.Opacity = 0.22
+  $fx.Color = [System.Windows.Media.Color]::FromRgb(0x1C, 0x1C, 0x1E)
+  $card.Effect = $fx
+
+  $g = New-Object System.Windows.Controls.Grid
+  $img = New-Object System.Windows.Controls.Image
+  $img.Source = $Rec.Source
+  $img.Width = [Math]::Max(1, ($Rec.W - 2))
+  $img.Height = [Math]::Max(1, ($Rec.H - 2))
+  $img.Stretch = [System.Windows.Media.Stretch]::Uniform
+  $img.IsHitTestVisible = $false
+  [void]$g.Children.Add($img)
+
+  $del = New-Object System.Windows.Controls.Border
+  $del.Width = 22
+  $del.Height = 22
+  $del.CornerRadius = New-Object System.Windows.CornerRadius(11)
+  $del.Background = New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Color]::FromArgb(0xCC, 0x1C, 0x1C, 0x1E))
+  $del.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
+  $del.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
+  $del.Margin = New-Object System.Windows.Thickness(0, 5, 5, 0)
+  $del.Cursor = [System.Windows.Input.Cursors]::Hand
+  $del.Tag = [string]$Rec.Id
+  $dt = New-Object System.Windows.Controls.TextBlock
+  $dt.Text = '×'
+  $dt.FontSize = 15
+  $dt.Foreground = [System.Windows.Media.Brushes]::White
+  $dt.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+  $dt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+  $dt.Margin = New-Object System.Windows.Thickness(0, -2, 0, 0)
+  $dt.IsHitTestVisible = $false
+  $del.Child = $dt
+  $del.Add_MouseLeftButtonDown({
+    param($s, $e)
+    $e.Handled = $true
+    Remove-CanvasCard ([string]$s.Tag)
+  })
+  [void]$g.Children.Add($del)
+  $card.Child = $g
+
+  $card.Add_MouseLeftButtonDown({
+    param($s, $e)
+    $id = [string]$s.Tag
+    if ($e.ClickCount -eq 2) {
+      $script:canvasDrag = $null
+      if ($s.IsMouseCaptured) { $s.ReleaseMouseCapture() }
+      Open-ImageViewer $id
+      $e.Handled = $true
+      return
+    }
+    $rec = Get-Card $id
+    if (-not $rec) { return }
+    $cp = Get-CanvasPoint ($e.GetPosition($canvasViewport))
+    $script:canvasDrag = @{ Id = $id; StartX = $cp.X; StartY = $cp.Y; X0 = $rec.X; Y0 = $rec.Y; Moved = $false }
+    [void]$s.CaptureMouse()
+    $e.Handled = $true
+  })
+  $card.Add_MouseMove({
+    param($s, $e)
+    $d = $script:canvasDrag
+    if (-not $d -or $d.Id -ne [string]$s.Tag) { return }
+    $cp = Get-CanvasPoint ($e.GetPosition($canvasViewport))
+    $dx = $cp.X - $d.StartX
+    $dy = $cp.Y - $d.StartY
+    if (-not $d.Moved) {
+      if (([Math]::Abs($dx) + [Math]::Abs($dy)) * $script:zoom -lt 3) { return }
+      $d.Moved = $true
+    }
+    $rec = Get-Card $d.Id
+    if (-not $rec) { return }
+    $rec.X = $d.X0 + $dx
+    $rec.Y = $d.Y0 + $dy
+    [System.Windows.Controls.Canvas]::SetLeft($rec.El, $rec.X)
+    [System.Windows.Controls.Canvas]::SetTop($rec.El, $rec.Y)
+  })
+  $card.Add_MouseLeftButtonUp({
+    param($s, $e)
+    $d = $script:canvasDrag
+    if (-not $d) { return }
+    $script:canvasDrag = $null
+    $s.ReleaseMouseCapture()
+    $e.Handled = $true
+    if ($d.Moved) { Save-Canvas }
+  })
+  $card.Add_LostMouseCapture({
+    $d = $script:canvasDrag
+    if (-not $d) { return }
+    $script:canvasDrag = $null
+    if ($d.Moved) { Save-Canvas }
+  })
+  return $card
+}
+
+function Add-CanvasImage {
+  param([System.Windows.Media.Imaging.BitmapSource]$Source)
+  if (-not $Source) { return }
+  $w = $Source.PixelWidth
+  $h = $Source.PixelHeight
+  if ($w -le 0 -or $h -le 0) { return }
+  if (-not (Test-Path -LiteralPath $imagesDir)) { New-Item -ItemType Directory -Path $imagesDir -Force | Out-Null }
+  $id = [Guid]::NewGuid().ToString('N')
+  $file = $id + '.png'
+  $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+  $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($Source))
+  $fs = [System.IO.File]::Create((Join-Path $imagesDir $file))
+  try { $enc.Save($fs) } finally { $fs.Dispose() }
+
+  $frozen = $Source
+  if ($frozen.CanFreeze -and -not $frozen.IsFrozen) { $frozen.Freeze() }
+
+  $vw = $canvasViewport.ActualWidth
+  $vh = $canvasViewport.ActualHeight
+  if ($vw -lt 20) { $vw = 326 }
+  if ($vh -lt 20) { $vh = 300 }
+  $center = Get-CanvasPoint (New-Object System.Windows.Point(($vw / 2), ($vh / 2)))
+  $scale = [Math]::Min(200.0 / $w, 170.0 / $h)
+  if ($scale -gt 1.0) { $scale = 1.0 }
+  $dw = [Math]::Round($w * $scale)
+  $dh = [Math]::Round($h * $scale)
+  if ($dw -lt 40 -and $dh -lt 40) {
+    $f = 40.0 / [Math]::Max($dw, $dh)
+    $dw = [Math]::Round($dw * $f)
+    $dh = [Math]::Round($dh * $f)
+  }
+  $off = ($script:cards.Count % 6) * 18
+  $x = [Math]::Round($center.X - $dw / 2 + $off)
+  $y = [Math]::Round($center.Y - $dh / 2 + $off)
+  $rec = @{ Id = $id; File = $file; X = [double]$x; Y = [double]$y; W = [double]$dw; H = [double]$dh; Source = $frozen }
+  $el = Add-CanvasCard -Rec $rec
+  $rec.El = $el
+  [System.Windows.Controls.Canvas]::SetLeft($el, $rec.X)
+  [System.Windows.Controls.Canvas]::SetTop($el, $rec.Y)
+  [void]$canvasBoard.Children.Add($el)
+  [void]$script:cards.Add($rec)
+  Save-Canvas
+  Update-CanvasHint
+}
+
+function Load-Canvas {
+  $script:cards.Clear()
+  $canvasBoard.Children.Clear()
+  if (-not (Test-Path -LiteralPath $canvasFile)) { Update-CanvasHint; return }
+  try {
+    $items = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($canvasFile))
+    foreach ($it in @($items)) {
+      if (-not $it) { continue }
+      $file = [string]$it.File
+      if ([string]::IsNullOrWhiteSpace($file)) { continue }
+      $p = Join-Path $imagesDir $file
+      if (-not (Test-Path -LiteralPath $p)) { continue }
+      try { $bmp = Load-BitmapSource $p } catch { continue }
+      $dw = 200.0
+      $dh = 150.0
+      if ($null -ne $it.W -and [double]$it.W -gt 0) { $dw = [double]$it.W }
+      if ($null -ne $it.H -and [double]$it.H -gt 0) { $dh = [double]$it.H }
+      $x = 0.0
+      $y = 0.0
+      if ($null -ne $it.X) { $x = [double]$it.X }
+      if ($null -ne $it.Y) { $y = [double]$it.Y }
+      $id = [string]$it.Id
+      if (-not $id) { $id = [Guid]::NewGuid().ToString('N') }
+      $rec = @{ Id = $id; File = $file; X = $x; Y = $y; W = $dw; H = $dh; Source = $bmp }
+      $el = Add-CanvasCard -Rec $rec
+      $rec.El = $el
+      [System.Windows.Controls.Canvas]::SetLeft($el, $rec.X)
+      [System.Windows.Controls.Canvas]::SetTop($el, $rec.Y)
+      [void]$canvasBoard.Children.Add($el)
+      [void]$script:cards.Add($rec)
+    }
+  } catch { }
+  Update-CanvasHint
+}
+
+function Remove-CanvasCard {
+  param([string]$Id)
+  $rec = Get-Card $Id
+  if (-not $rec) { return }
+  [void]$script:cards.Remove($rec)
+  [void]$canvasBoard.Children.Remove($rec.El)
+  try {
+    $p = Join-Path $imagesDir $rec.File
+    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+  } catch { }
+  Save-Canvas
+  Update-CanvasHint
+}
+
+function Open-ImageViewer {
+  param([string]$Id)
+  $rec = Get-Card $Id
+  if (-not $rec) { return }
+  $viewerImage.Source = $rec.Source
+  $imageViewer.Visibility = [System.Windows.Visibility]::Visible
+}
+
+function Close-ImageViewer {
+  $imageViewer.Visibility = [System.Windows.Visibility]::Collapsed
+  $viewerImage.Source = $null
+}
+
+function Switch-View {
+  param([string]$Name)
+  if ($Name -ne 'canvas') { $Name = 'todo' }
+  $script:view = $Name
+  $isCanvas = ($Name -eq 'canvas')
+  $vis = if ($isCanvas) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
+  $inputRow.Visibility = $vis
+  $itemsRow.Visibility = $vis
+  $footerRow.Visibility = $vis
+  $canvasHost.Visibility = if ($isCanvas) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+  if (-not $isCanvas) {
+    Hide-Picker
+    Close-ImageViewer
+  }
+  $activeBg = New-Object System.Windows.Media.SolidColorBrush -ArgumentList ([System.Windows.Media.Color]::FromRgb(0xFF, 0xFF, 0xFF))
+  $activeFg = New-Object System.Windows.Media.SolidColorBrush -ArgumentList ([System.Windows.Media.Color]::FromRgb(0x0A, 0x84, 0xFF))
+  $idleFg = New-Object System.Windows.Media.SolidColorBrush -ArgumentList ([System.Windows.Media.Color]::FromRgb(0x8E, 0x8E, 0x93))
+  $trans = [System.Windows.Media.Brushes]::Transparent
+  if ($isCanvas) {
+    $tabCanvas.Background = $activeBg
+    $tabCanvas.Foreground = $activeFg
+    $tabCanvas.FontWeight = [System.Windows.FontWeights]::SemiBold
+    $tabTodo.Background = $trans
+    $tabTodo.Foreground = $idleFg
+    $tabTodo.FontWeight = [System.Windows.FontWeights]::Normal
+    Update-CanvasHint
+  } else {
+    $tabTodo.Background = $activeBg
+    $tabTodo.Foreground = $activeFg
+    $tabTodo.FontWeight = [System.Windows.FontWeights]::SemiBold
+    $tabCanvas.Background = $trans
+    $tabCanvas.Foreground = $idleFg
+    $tabCanvas.FontWeight = [System.Windows.FontWeights]::Normal
+  }
+  if ($script:isExpanded) {
+    if ($isCanvas) { [void]$canvasViewport.Focus() } else { [void]$inputBox.Focus() }
+  }
+}
+
+function Add-ImageFileList {
+  param($Files)
+  $added = 0
+  foreach ($f in @($Files)) {
+    if (-not $f) { continue }
+    $fp = [string]$f
+    if ($imageExts -notcontains [System.IO.Path]::GetExtension($fp).ToLowerInvariant()) { continue }
+    if (-not (Test-Path -LiteralPath $fp)) { continue }
+    try {
+      $bmp = Load-BitmapSource $fp
+      Add-CanvasImage $bmp
+      $added++
+    } catch { }
+  }
+  return $added
+}
+
+function Test-ClipboardPasteableImage {
+  try {
+    if ([System.Windows.Clipboard]::ContainsImage()) { return $true }
+    if (-not [System.Windows.Clipboard]::ContainsText() -and [System.Windows.Clipboard]::ContainsFileDropList()) {
+      foreach ($f in [System.Windows.Clipboard]::GetFileDropList()) {
+        if ($f -and ($imageExts -contains [System.IO.Path]::GetExtension([string]$f).ToLowerInvariant())) { return $true }
+      }
+    }
+  } catch { }
+  return $false
+}
+
+function Add-ClipboardImages {
+  $added = 0
+  try {
+    if ([System.Windows.Clipboard]::ContainsImage()) {
+      $img = [System.Windows.Clipboard]::GetImage()
+      if ($img) {
+        if ($img.CanFreeze -and -not $img.IsFrozen) { $img.Freeze() }
+        Add-CanvasImage $img
+        $added++
+      }
+    }
+    if ($added -eq 0 -and [System.Windows.Clipboard]::ContainsFileDropList()) {
+      $added = Add-ImageFileList ([System.Windows.Clipboard]::GetFileDropList())
+    }
+  } catch { }
+  if ($added -gt 0) { Switch-View 'canvas' }
+  return ($added -gt 0)
 }
 
 function Hide-Picker {
@@ -850,7 +1308,7 @@ $shell.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [
   $n = $src
   while ($n -and $n -ne $shell) {
     if ($n -is [System.Windows.Controls.Primitives.ButtonBase] -or $n -is [System.Windows.Controls.TextBox]) { return }
-    if ($n -is [System.Windows.FrameworkElement] -and ($n.Name -eq 'Grip' -or $n.Name -eq 'PriorityChip' -or $n.Name -eq 'DateChip' -or $n.Name -eq 'Picker')) { return }
+    if ($n -is [System.Windows.FrameworkElement] -and ($n.Name -eq 'Grip' -or $n.Name -eq 'PriorityChip' -or $n.Name -eq 'DateChip' -or $n.Name -eq 'Picker' -or $n.Name -eq 'CanvasHost' -or $n.Name -eq 'ImageViewer')) { return }
     if ($n -isnot [System.Windows.Media.Visual]) { return }
     $n = [System.Windows.Media.VisualTreeHelper]::GetParent($n)
   }
@@ -955,30 +1413,15 @@ $items.Add_LostMouseCapture({
   Save-Todos
 })
 
-$items.AddHandler([System.Windows.Controls.Primitives.ToggleButton]::CheckedEvent, [System.Windows.RoutedEventHandler]{
-  param($sender, $e)
-  $check = $e.OriginalSource
-  if ($check -isnot [System.Windows.Controls.CheckBox]) { return }
-  $todo = $check.DataContext
-  if ($todo -isnot [TodoItem]) { return }
-  $todo.Done = [bool]$check.IsChecked
-  Save-Todos
-  Update-Summary
-})
-$items.AddHandler([System.Windows.Controls.Primitives.ToggleButton]::UncheckedEvent, [System.Windows.RoutedEventHandler]{
-  param($sender, $e)
-  $check = $e.OriginalSource
-  if ($check -isnot [System.Windows.Controls.CheckBox]) { return }
-  $todo = $check.DataContext
-  if ($todo -isnot [TodoItem]) { return }
-  $todo.Done = [bool]$check.IsChecked
-  Save-Todos
-  Update-Summary
-})
-
-$items.AddHandler([System.Windows.Controls.Button]::ClickEvent, [System.Windows.RoutedEventHandler]{
+$items.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler]{
   param($sender, $e)
   $btn = $e.OriginalSource
+  if ($btn -is [System.Windows.Controls.CheckBox]) {
+    $todo = $btn.DataContext
+    if ($todo -isnot [TodoItem]) { return }
+    Toggle-TodoState $todo
+    return
+  }
   if ($btn -isnot [System.Windows.Controls.Button]) { return }
   $todo = $btn.DataContext
   if ($todo -isnot [TodoItem]) { return }
@@ -989,6 +1432,106 @@ $items.AddHandler([System.Windows.Controls.Button]::ClickEvent, [System.Windows.
   } elseif ($btn.Name -eq 'Pin') {
     Toggle-Pin $todo
   }
+})
+
+$tabTodo.Add_Click({ Switch-View 'todo' })
+$tabCanvas.Add_Click({ Switch-View 'canvas' })
+
+$imageViewer.Add_MouseLeftButtonDown({
+  param($s, $e)
+  Close-ImageViewer
+  $e.Handled = $true
+})
+
+$win.Add_PreviewKeyDown({
+  param($s, $e)
+  $key = $e.Key
+  if ($key -eq [System.Windows.Input.Key]::V) {
+    $mods = [System.Windows.Input.Keyboard]::Modifiers
+    if (($mods -band [System.Windows.Input.ModifierKeys]::Control) -eq [System.Windows.Input.ModifierKeys]::Control) {
+      if (Test-ClipboardPasteableImage) {
+        if (Add-ClipboardImages) { $e.Handled = $true }
+      }
+    }
+    return
+  }
+  if ($key -eq [System.Windows.Input.Key]::Escape) {
+    if ($imageViewer.Visibility -eq [System.Windows.Visibility]::Visible) {
+      Close-ImageViewer
+      $e.Handled = $true
+    } elseif ($script:isExpanded -and $script:view -eq 'canvas') {
+      Set-Expanded -Open $false
+      $e.Handled = $true
+    }
+  }
+})
+
+$canvasViewport.Add_MouseWheel({
+  param($s, $e)
+  if ($script:view -ne 'canvas') { return }
+  if ($imageViewer.Visibility -eq [System.Windows.Visibility]::Visible) { return }
+  $p = $e.GetPosition($canvasViewport)
+  $old = $script:zoom
+  $f = if ($e.Delta -gt 0) { 1.12 } else { 1 / 1.12 }
+  $new = [Math]::Max(0.35, [Math]::Min(3.0, $old * $f))
+  if ([Math]::Abs($new - $old) -lt 0.0001) { $e.Handled = $true; return }
+  $script:zoom = $new
+  $canvasScale.ScaleX = $new
+  $canvasScale.ScaleY = $new
+  $canvasTranslate.X = $p.X - ($p.X - $canvasTranslate.X) * ($new / $old)
+  $canvasTranslate.Y = $p.Y - ($p.Y - $canvasTranslate.Y) * ($new / $old)
+  $e.Handled = $true
+})
+
+$canvasViewport.Add_MouseLeftButtonDown({
+  param($s, $e)
+  if ($script:view -ne 'canvas') { return }
+  if ($imageViewer.Visibility -eq [System.Windows.Visibility]::Visible) { return }
+  $p = $e.GetPosition($canvasViewport)
+  $script:canvasPan = @{ StartX = $p.X; StartY = $p.Y; TX = $canvasTranslate.X; TY = $canvasTranslate.Y }
+  [void]$canvasViewport.CaptureMouse()
+  $e.Handled = $true
+})
+
+$canvasViewport.Add_MouseMove({
+  param($s, $e)
+  $p = $script:canvasPan
+  if (-not $p) { return }
+  $q = $e.GetPosition($canvasViewport)
+  $canvasTranslate.X = $p.TX + ($q.X - $p.StartX)
+  $canvasTranslate.Y = $p.TY + ($q.Y - $p.StartY)
+})
+
+$canvasViewport.Add_MouseLeftButtonUp({
+  param($s, $e)
+  if (-not $script:canvasPan) { return }
+  $script:canvasPan = $null
+  $canvasViewport.ReleaseMouseCapture()
+  $e.Handled = $true
+})
+
+$canvasViewport.Add_LostMouseCapture({
+  $script:canvasPan = $null
+})
+
+$panel.AllowDrop = $true
+$panel.Add_DragOver({
+  param($s, $e)
+  if ($e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) {
+    $e.Effects = [System.Windows.DragDropEffects]::Copy
+  } else {
+    $e.Effects = [System.Windows.DragDropEffects]::None
+  }
+  $e.Handled = $true
+})
+$panel.Add_Drop({
+  param($s, $e)
+  $added = 0
+  if ($e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) {
+    $added = Add-ImageFileList ($e.Data.GetData([System.Windows.DataFormats]::FileDrop))
+  }
+  if ($added -gt 0) { Switch-View 'canvas' }
+  $e.Handled = $true
 })
 
 $dueToday.Add_Click({ Set-Due ([DateTime]::Today.ToString('yyyy-MM-dd')) })
@@ -1019,7 +1562,9 @@ $quitBtn.Add_Click({ $win.Close() })
 
 Load-Todos
 Load-Settings
+Load-Canvas
 Update-Summary
+Switch-View 'todo'
 
 $wa = [System.Windows.SystemParameters]::WorkArea
 if ($null -eq $script:ballLeft -or $null -eq $script:ballTop) {
