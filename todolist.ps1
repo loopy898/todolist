@@ -156,10 +156,8 @@ public class TodoItem : INotifyPropertyChanged
     {
         get
         {
-            if (_priority == 3) { return "重要"; }
-            if (_priority == 2) { return "普通"; }
-            if (_priority == 1) { return "次要"; }
-            return "＋重要级";
+            if (_priority > 0) { return "重要"; }
+            return "＋重要";
         }
     }
 
@@ -167,9 +165,7 @@ public class TodoItem : INotifyPropertyChanged
     {
         get
         {
-            if (_priority == 3) { return "#FFFF3B30"; }
-            if (_priority == 2) { return "#FFFF9500"; }
-            if (_priority == 1) { return "#FF0A84FF"; }
+            if (_priority > 0) { return "#FFFF3B30"; }
             return "#FFAEAEB2";
         }
     }
@@ -178,9 +174,7 @@ public class TodoItem : INotifyPropertyChanged
     {
         get
         {
-            if (_priority == 3) { return "#1FFF3B30"; }
-            if (_priority == 2) { return "#1FFF9500"; }
-            if (_priority == 1) { return "#1F0A84FF"; }
+            if (_priority > 0) { return "#1FFF3B30"; }
             return "#0D000000";
         }
     }
@@ -231,6 +225,22 @@ public static class Dpi
 {
     [DllImport("shcore.dll")]
     public static extern int SetProcessDpiAwareness(int awareness);
+}
+
+public static class WinZ
+{
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    public static void AssertTopmost(IntPtr h)
+    {
+        if (h != IntPtr.Zero) { SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x13); }
+    }
+
+    public static void ClearTopmost(IntPtr h)
+    {
+        if (h != IntPtr.Zero) { SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, 0x13); }
+    }
 }
 '@
 
@@ -292,6 +302,7 @@ function Load-Todos {
       if ([string]::IsNullOrWhiteSpace($text)) { continue }
       $prio = 0
       if ($null -ne $t.Priority) { $prio = [int]$t.Priority }
+      if ($prio -gt 0) { $prio = 3 }
       $due = $null
       if ($t.Due) { $due = [string]$t.Due }
       $isDone = [bool]$t.Done
@@ -308,7 +319,14 @@ function Load-Todos {
           $cDone = [bool]$c.Done
           $cCrossed = $false
           if (-not $cDone) { $cCrossed = [bool]$c.Crossed }
-          $item.Children.Add((New-TodoItem -Text $ct -Done $cDone -Crossed $cCrossed -Id ([string]$c.Id)))
+          $cPrio = 0
+          if ($null -ne $c.Priority) { $cPrio = [int]$c.Priority }
+          if ($cPrio -gt 0) { $cPrio = 3 }
+          $cDue = $null
+          if ($c.Due) { $cDue = [string]$c.Due }
+          $cNote = ''
+          if ($null -ne $c.Note) { $cNote = [string]$c.Note }
+          $item.Children.Add((New-TodoItem -Text $ct -Done $cDone -Crossed $cCrossed -Id ([string]$c.Id) -Priority $cPrio -Due $cDue -Note $cNote))
         }
       }
       if ($item.Pinned) { $pinned.Add($item) } else { $normal.Add($item) }
@@ -322,7 +340,7 @@ function Save-Todos {
   try {
     if (-not (Test-Path -LiteralPath $dataDir)) { New-Item -ItemType Directory -Path $dataDir | Out-Null }
     $data = @($todos | ForEach-Object {
-      $kids = @($_.Children | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Crossed = $_.Crossed } })
+      $kids = @($_.Children | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Crossed = $_.Crossed; Priority = $_.Priority; Due = $_.Due; Note = $_.Note } })
       [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Crossed = $_.Crossed; Priority = $_.Priority; Due = $_.Due; Pinned = $_.Pinned; Note = $_.Note; Children = $kids }
     })
     $json = ConvertTo-Json -InputObject $data -Depth 5
@@ -337,6 +355,8 @@ function Load-Settings {
   try {
     $s = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($settingsFile))
     $script:stayOpen = ($s.StayOpen -eq $true)
+    $script:alwaysTop = $true
+    if ($s.PSObject.Properties.Name -contains 'AlwaysOnTop') { $script:alwaysTop = ($s.AlwaysOnTop -eq $true) }
     $themeName = [string]$s.Theme
     if ($themeName -eq 'qoder' -or $themeName -eq 'kraft') { $script:theme = 'qoder' } else { $script:theme = 'glass' }
     $pw = 0.0
@@ -368,6 +388,7 @@ function Save-Settings {
       Theme = $script:theme
       LargePanel = $script:largePanel
       StayOpen = $script:stayOpen
+      AlwaysOnTop = $script:alwaysTop
     })
     [System.IO.File]::WriteAllText($settingsFile, $json, (New-Object System.Text.UTF8Encoding($false)))
   } catch { }
@@ -392,6 +413,7 @@ function Clamp-Ball {
 
 $script:largePanel = $false
 $script:stayOpen = $false
+$script:alwaysTop = $true
 $script:menuOpen = $false
 $script:lastDrop = [DateTime]::MinValue
 $script:deletedCards = New-Object System.Collections.ArrayList
@@ -440,6 +462,17 @@ function Sync-PanelButtons {
   $sizeBtn.ToolTip = if ($isBig) { '还原面板 (F11)' } else { '放大面板 (F11)' }
   if ($script:stayOpen) { $stayBtn.Foreground = ConvertTo-Brush $p.AccentBrush } else { $stayBtn.Foreground = ConvertTo-Brush $p.MutedFg }
   $stayBtn.ToolTip = if ($script:stayOpen) { '取消固定，失焦后自动收起' } else { '固定面板，切换窗口时保持展开' }
+  if ($script:alwaysTop) { $topBtn.Foreground = ConvertTo-Brush $p.AccentBrush } else { $topBtn.Foreground = ConvertTo-Brush $p.MutedFg }
+  $topBtn.ToolTip = if ($script:alwaysTop) { '窗口置顶已开启：始终显示在屏幕最上层，点击取消' } else { '窗口置顶：点击让面板始终显示在屏幕最上层' }
+}
+
+function Update-WindowTop {
+  $on = [bool]$script:alwaysTop
+  try { $win.Topmost = $on } catch { }
+  try {
+    $h = [System.Windows.Interop.WindowInteropHelper]::new($win).Handle
+    if ($on) { [WinZ]::AssertTopmost($h) } else { [WinZ]::ClearTopmost($h) }
+  } catch { }
 }
 
 function Toggle-PanelSize {
@@ -560,7 +593,7 @@ $xaml = @'
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="CheckBox">
-            <Border x:Name="Row" CornerRadius="14" Background="{DynamicResource RowBg}" BorderBrush="{DynamicResource RowBorder}" BorderThickness="1" Padding="30,9,12,9">
+            <Border x:Name="Row" CornerRadius="14" Background="{DynamicResource RowBg}" BorderBrush="{DynamicResource RowBorder}" BorderThickness="1" Padding="16,9,12,9">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="Auto"/>
@@ -581,7 +614,7 @@ $xaml = @'
                   <ItemsControl x:Name="SubList" ItemsSource="{Binding Children}" Margin="0,6,0,0" Focusable="False">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate>
-                        <Grid x:Name="SubRow" Background="Transparent" Cursor="Hand" Margin="0,1,0,1" ToolTip="点击切换：未标记 → 已完成(勾) → 未完成(叉)">
+                        <Grid x:Name="SubRow" Background="Transparent" Cursor="Hand" Margin="0,1,0,1" ToolTip="点击切换状态 · 按住拖动可移出或放入其他待办">
                           <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
@@ -672,33 +705,15 @@ $xaml = @'
     </Style>
 
     <DataTemplate x:Key="TodoTemplate">
-      <Grid x:Name="RowGrid" Margin="0,0,0,8">
-        <CheckBox x:Name="Check" Style="{StaticResource BubbleCheck}" Content="{Binding Text}" ToolTip="点击切换：未标记 → 已完成(勾) → 未完成(叉)"/>
-        <Border x:Name="Grip" Width="16" Height="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8,5,0,0"
-                Background="Transparent" Cursor="SizeAll">
-          <Grid Width="7" Height="13" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition/>
-              <ColumnDefinition/>
-            </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-              <RowDefinition/>
-              <RowDefinition/>
-              <RowDefinition/>
-            </Grid.RowDefinitions>
-            <Ellipse Grid.Row="0" Grid.Column="0" Width="2.4" Height="2.4" Fill="{DynamicResource GripDot}"/>
-            <Ellipse Grid.Row="0" Grid.Column="1" Width="2.4" Height="2.4" Fill="{DynamicResource GripDot}"/>
-            <Ellipse Grid.Row="1" Grid.Column="0" Width="2.4" Height="2.4" Fill="{DynamicResource GripDot}"/>
-            <Ellipse Grid.Row="1" Grid.Column="1" Width="2.4" Height="2.4" Fill="{DynamicResource GripDot}"/>
-            <Ellipse Grid.Row="2" Grid.Column="0" Width="2.4" Height="2.4" Fill="{DynamicResource GripDot}"/>
-            <Ellipse Grid.Row="2" Grid.Column="1" Width="2.4" Height="2.4" Fill="{DynamicResource GripDot}"/>
-          </Grid>
-        </Border>
+      <Grid x:Name="RowGrid" Margin="0,0,0,8" Background="Transparent">
+        <CheckBox x:Name="Check" Style="{StaticResource BubbleCheck}" Content="{Binding Text}" ToolTip="点击切换状态 · 按住整条拖动排序，拖到另一条中间可放入其中"/>
         <Button x:Name="Pin" Content="&#xE718;" FontFamily="Segoe MDL2 Assets" FontSize="11" Style="{StaticResource GhostButton}"
                 Width="24" Height="24" Padding="0" Foreground="{Binding PinColor}" HorizontalAlignment="Right" VerticalAlignment="Top"
                 Margin="0,5,36,0" Opacity="0" ToolTip="置顶此条"/>
         <Button x:Name="Delete" Content="×" Style="{StaticResource GhostButton}" Width="24" Height="24" Padding="0" FontSize="16"
-                Foreground="#FFFF3B30" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,8,0" Opacity="0"/>
+                Foreground="#FFFF3B30" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,8,0" Opacity="0" ToolTip="删除此条"/>
+        <Border x:Name="DropHighlight" CornerRadius="14" BorderThickness="2" BorderBrush="{DynamicResource AccentBrush}" Background="{DynamicResource RingBg}"
+                Opacity="0.72" Visibility="Collapsed" IsHitTestVisible="False"/>
       </Grid>
       <DataTemplate.Triggers>
         <DataTrigger Binding="{Binding Pinned}" Value="True">
@@ -765,6 +780,7 @@ $xaml = @'
             <TextBlock x:Name="Summary" FontSize="12" Foreground="{DynamicResource MutedFg}" VerticalAlignment="Center" Margin="0,0,8,0"/>
             <Button x:Name="ThemeBtn" Content="&#xE790;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" FontSize="13" ToolTip="切换主题：毛玻璃 / Qoder 浅色"/>
             <Button x:Name="StayBtn" Content="固定" Style="{StaticResource GhostButton}" Width="38" Height="28" Padding="0" FontSize="12"/>
+            <Button x:Name="TopBtn" Content="&#xE718;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" FontSize="11"/>
             <Button x:Name="SizeBtn" Content="↗" Style="{StaticResource GhostButton}" Width="30" Height="28" Padding="0" FontSize="17"/>
             <Button x:Name="CollapseBtn" Content="–" Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" FontSize="16"/>
           </StackPanel>
@@ -804,6 +820,11 @@ $xaml = @'
           </ScrollViewer>
           <TextBlock x:Name="EmptyHint" Text="还没有待办" Foreground="{DynamicResource MutedFg}" FontSize="14"
                      HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+          <Border x:Name="DropHint" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,6,0,0"
+                  Padding="10,4" CornerRadius="9" Background="{DynamicResource PopupBg}" BorderBrush="{DynamicResource PopupBorder}" BorderThickness="1"
+                  IsHitTestVisible="False">
+            <TextBlock x:Name="DropHintText" FontSize="12" Foreground="{DynamicResource AccentBrush}"/>
+          </Border>
         </Grid>
 
         <Grid x:Name="FooterRow" Grid.Row="4" Margin="0,8,0,0">
@@ -829,12 +850,6 @@ $xaml = @'
           </Border>
           <Button x:Name="UndoBtn" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8" Visibility="Collapsed" Content="↶  撤销删除   Ctrl+Z" Background="#FF1565C0" Foreground="White" BorderThickness="0" Padding="10,5" FontSize="12" Cursor="Hand"/>
         </Grid>
-
-        <Border x:Name="ResizeGrip" Grid.Row="0" Grid.RowSpan="5" Width="20" Height="20" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-4,-4"
-                Background="Transparent" Cursor="SizeNWSE" ToolTip="拖动调整面板大小" Visibility="Collapsed">
-          <Path Data="M 14,6 L 6,14 M 17,11 L 11,17" Stroke="{DynamicResource GripDot}" StrokeThickness="1.8"
-                StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
-        </Border>
 
         <Grid x:Name="Picker" Grid.Row="0" Grid.RowSpan="5" Visibility="Collapsed" Background="{DynamicResource OverlayBg}">
           <Border Width="268" VerticalAlignment="Center" HorizontalAlignment="Center" CornerRadius="18" Background="{DynamicResource PopupBg}"
@@ -948,6 +963,27 @@ $xaml = @'
           <TextBlock Text="点击任意处关闭" FontSize="11" Foreground="#CCFFFFFF" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,9" IsHitTestVisible="False"/>
         </Grid>
       </Grid>
+
+      <Border x:Name="ResizeGripTL" Width="20" Height="20" HorizontalAlignment="Left" VerticalAlignment="Top"
+              Background="Transparent" Cursor="SizeNWSE" ToolTip="拖动调整面板大小" Visibility="Collapsed">
+        <Path Data="M 6,14 L 14,6 M 6,17 L 17,6" Stroke="{DynamicResource GripDot}" StrokeThickness="1.8"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+      </Border>
+      <Border x:Name="ResizeGripTR" Width="20" Height="20" HorizontalAlignment="Right" VerticalAlignment="Top"
+              Background="Transparent" Cursor="SizeNESW" ToolTip="拖动调整面板大小" Visibility="Collapsed">
+        <Path Data="M 14,14 L 6,6 M 14,17 L 3,6" Stroke="{DynamicResource GripDot}" StrokeThickness="1.8"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+      </Border>
+      <Border x:Name="ResizeGripBL" Width="20" Height="20" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+              Background="Transparent" Cursor="SizeNESW" ToolTip="拖动调整面板大小" Visibility="Collapsed">
+        <Path Data="M 6,6 L 14,14 M 6,3 L 17,14" Stroke="{DynamicResource GripDot}" StrokeThickness="1.8"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+      </Border>
+      <Border x:Name="ResizeGripBR" Width="20" Height="20" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+              Background="Transparent" Cursor="SizeNWSE" ToolTip="拖动调整面板大小" Visibility="Collapsed">
+        <Path Data="M 14,6 L 6,14 M 14,3 L 3,14" Stroke="{DynamicResource GripDot}" StrokeThickness="1.8"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+      </Border>
     </Grid>
   </Border>
 </Window>
@@ -1006,6 +1042,9 @@ $subInput = $win.FindName('SubInput')
 $subPlaceholder = $win.FindName('SubPlaceholder')
 $subCancel = $win.FindName('SubCancel')
 $subAdd = $win.FindName('SubAdd')
+$topBtn = $win.FindName('TopBtn')
+$dropHint = $win.FindName('DropHint')
+$dropHintText = $win.FindName('DropHintText')
 
 $items.ItemsSource = $todos
 
@@ -1015,6 +1054,14 @@ $script:isExpanded = $false
 $script:radius = $BALL_R
 $script:dragItem = $null
 $script:dragIndex = -1
+$script:dragKind = ''
+$script:dragParent = $null
+$script:dragMoved = $false
+$script:dragNestTarget = $null
+$script:dragHl = $null
+$script:dragChildEl = $null
+$script:dragDrop = $null
+$script:rowPress = $null
 $script:pickItem = $null
 $script:noteItem = $null
 $script:subItem = $null
@@ -1024,6 +1071,7 @@ $script:cards = New-Object System.Collections.ArrayList
 $script:zoom = 1.0
 $script:canvasDrag = $null
 $script:canvasPan = $null
+$script:resizeGrips = @($win.FindName('ResizeGripTL'), $win.FindName('ResizeGripTR'), $win.FindName('ResizeGripBL'), $win.FindName('ResizeGripBR'))
 
 function ConvertTo-Brush {
   param([string]$Hex)
@@ -1151,16 +1199,15 @@ function Set-Expanded {
     $r = $PANEL_R
     $ball.Visibility = [System.Windows.Visibility]::Collapsed
     $panel.Visibility = [System.Windows.Visibility]::Visible
-    $resizeGrip.Visibility = [System.Windows.Visibility]::Visible
+    Update-ResizeGrips
+    if (-not $Resize) { Update-WindowTop }
   } else {
     Clamp-Ball
     Hide-Picker
     Hide-NoteEditor
     Hide-SubPicker
     Close-ImageViewer
-    if ($items.IsMouseCaptured) { $items.ReleaseMouseCapture() }
-    $script:dragItem = $null
-    $script:dragIndex = -1
+    Reset-RowDrag
     if ($script:canvasDrag) {
       $cd = Get-Card $script:canvasDrag.Id
       $cMoved = $script:canvasDrag.Moved
@@ -1177,7 +1224,7 @@ function Set-Expanded {
     $r = $BALL_R
     $panel.Visibility = [System.Windows.Visibility]::Collapsed
     $ball.Visibility = [System.Windows.Visibility]::Visible
-    $resizeGrip.Visibility = [System.Windows.Visibility]::Collapsed
+    Update-ResizeGrips
   }
 
   $script:anim = @{
@@ -1694,11 +1741,13 @@ function Open-ImageViewer {
   if (-not $rec) { return }
   $viewerImage.Source = $rec.Source
   $imageViewer.Visibility = [System.Windows.Visibility]::Visible
+  Update-ResizeGrips
 }
 
 function Close-ImageViewer {
   $imageViewer.Visibility = [System.Windows.Visibility]::Collapsed
   $viewerImage.Source = $null
+  Update-ResizeGrips
 }
 
 function Switch-View {
@@ -1897,9 +1946,17 @@ function Add-FromDataObject {
   return $added
 }
 
+function Update-ResizeGrips {
+  $overlayOpen = ($picker.Visibility -eq [System.Windows.Visibility]::Visible -or $noteEditor.Visibility -eq [System.Windows.Visibility]::Visible -or
+                  $subPicker.Visibility -eq [System.Windows.Visibility]::Visible -or $imageViewer.Visibility -eq [System.Windows.Visibility]::Visible)
+  $vis = if ($script:isExpanded -and -not $overlayOpen) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+  foreach ($g in $script:resizeGrips) { if ($g) { $g.Visibility = $vis } }
+}
+
 function Hide-Picker {
   $picker.Visibility = [System.Windows.Visibility]::Collapsed
   $script:pickItem = $null
+  Update-ResizeGrips
 }
 
 function Open-Picker {
@@ -1909,6 +1966,7 @@ function Open-Picker {
   $dueInput.Text = ''
   $pickerHint.Visibility = [System.Windows.Visibility]::Collapsed
   $picker.Visibility = [System.Windows.Visibility]::Visible
+  Update-ResizeGrips
   $dueInput.Focus()
 }
 
@@ -1933,6 +1991,7 @@ function Apply-DueInput {
 function Hide-NoteEditor {
   $noteEditor.Visibility = [System.Windows.Visibility]::Collapsed
   $script:noteItem = $null
+  Update-ResizeGrips
 }
 
 function Open-NoteEditor {
@@ -1941,6 +2000,7 @@ function Open-NoteEditor {
   $noteItemLabel.Text = ($Todo.Text -replace "`r?`n", ' ')
   $noteInput.Text = $Todo.Note
   $noteEditor.Visibility = [System.Windows.Visibility]::Visible
+  Update-ResizeGrips
   [void]$noteInput.Focus()
   $noteInput.CaretIndex = $noteInput.Text.Length
 }
@@ -1966,6 +2026,7 @@ function Hide-SubPicker {
   $subPicker.Visibility = [System.Windows.Visibility]::Collapsed
   $script:subItem = $null
   $script:subCount = 0
+  Update-ResizeGrips
 }
 
 function Open-SubPicker {
@@ -1976,6 +2037,7 @@ function Open-SubPicker {
   $subInput.Text = ''
   Update-SubHint
   $subPicker.Visibility = [System.Windows.Visibility]::Visible
+  Update-ResizeGrips
   [void]$subInput.Focus()
 }
 
@@ -1990,12 +2052,256 @@ function Add-SubFromInput {
   Save-Todos
 }
 
+function Get-RowMetrics {
+  param([int]$Index)
+  $cp = $items.ItemContainerGenerator.ContainerFromIndex($Index)
+  if (-not $cp) { return $null }
+  $top = $cp.TranslatePoint((New-Object System.Windows.Point(0, 0)), $items).Y
+  $bottom = $top + $cp.ActualHeight
+  $mainEnd = $bottom
+  $cb = $cp.ContentTemplate.FindName('Check', $cp)
+  if ($cb) {
+    $sub = $cb.Template.FindName('SubList', $cb)
+    if ($sub -and $sub.Visibility -eq [System.Windows.Visibility]::Visible -and $sub.ActualHeight -gt 0) {
+      $subTop = $sub.TranslatePoint((New-Object System.Windows.Point(0, 0)), $items).Y
+      if ($subTop -gt $top -and $subTop -lt $bottom) { $mainEnd = $subTop }
+    }
+  }
+  $hl = $null
+  try { $hl = $cp.ContentTemplate.FindName('DropHighlight', $cp) } catch { }
+  return @{ Top = $top; MainEnd = $mainEnd; Bottom = $bottom; Hl = $hl; Check = $cb }
+}
+
+function Get-ChildContainer {
+  param([TodoItem]$Parent, [TodoItem]$Child)
+  $pi = $todos.IndexOf($Parent)
+  if ($pi -lt 0) { return $null }
+  $cp = $items.ItemContainerGenerator.ContainerFromIndex($pi)
+  if (-not $cp) { return $null }
+  $cb = $cp.ContentTemplate.FindName('Check', $cp)
+  if (-not $cb) { return $null }
+  $sub = $cb.Template.FindName('SubList', $cb)
+  if (-not $sub) { return $null }
+  return $sub.ItemContainerGenerator.ContainerFromItem($Child)
+}
+
 function Update-DragVisual {
+  if ($script:dragChildEl) {
+    try { $script:dragChildEl.Opacity = 1 } catch { }
+    $script:dragChildEl = $null
+  }
   for ($i = 0; $i -lt $todos.Count; $i++) {
     $c = $items.ItemContainerGenerator.ContainerFromIndex($i)
     if (-not $c) { continue }
-    $c.Opacity = if ($script:dragItem -and $i -eq $script:dragIndex) { 0.55 } else { 1 }
+    $c.Opacity = if ($script:dragItem -and $script:dragKind -eq 'top' -and $i -eq $script:dragIndex) { 0.55 } else { 1 }
   }
+  if ($script:dragItem -and $script:dragKind -eq 'child' -and $script:dragParent) {
+    $cc = Get-ChildContainer $script:dragParent $script:dragItem
+    if ($cc) { $cc.Opacity = 0.55; $script:dragChildEl = $cc }
+  }
+}
+
+function Reset-RowDrag {
+  $script:rowPress = $null
+  $script:dragItem = $null
+  $script:dragIndex = -1
+  $script:dragKind = ''
+  $script:dragParent = $null
+  $script:dragMoved = $false
+  $script:dragNestTarget = $null
+  $script:dragDrop = $null
+  if ($script:dragHl) {
+    try { $script:dragHl.Visibility = [System.Windows.Visibility]::Collapsed } catch { }
+    $script:dragHl = $null
+  }
+  $dropHint.Visibility = [System.Windows.Visibility]::Collapsed
+  if ($items.IsMouseCaptured) { $items.ReleaseMouseCapture() }
+  Update-DragVisual
+}
+
+function Start-RowDrag {
+  $p = $script:rowPress
+  if (-not $p) { return }
+  $script:rowPress = $null
+  if ($p.Kind -eq 'top') {
+    $idx = $todos.IndexOf($p.Item)
+    if ($idx -lt 0) { return }
+    $script:dragItem = $p.Item
+    $script:dragKind = 'top'
+    $script:dragParent = $null
+    $script:dragIndex = $idx
+  } else {
+    if (-not $p.Parent) { return }
+    $script:dragItem = $p.Item
+    $script:dragKind = 'child'
+    $script:dragParent = $p.Parent
+    $script:dragIndex = $p.Parent.Children.IndexOf($p.Item)
+  }
+  $script:dragMoved = $true
+  $script:dragDrop = $null
+  $script:dragNestTarget = $null
+  try { [void]$items.CaptureMouse() } catch { }
+  Update-DragVisual
+}
+
+function Set-DragHighlight {
+  param($Hl)
+  if ($script:dragHl -and $script:dragHl -ne $Hl) {
+    try { $script:dragHl.Visibility = [System.Windows.Visibility]::Collapsed } catch { }
+  }
+  $script:dragHl = $Hl
+  if ($Hl) { $Hl.Visibility = [System.Windows.Visibility]::Visible }
+}
+
+function Get-ShortLabel {
+  param([TodoItem]$Todo)
+  $txt = ($Todo.Text -replace "`r?`n", ' ')
+  if ($txt.Length -gt 14) { $txt = $txt.Substring(0, 14) + '…' }
+  return $txt
+}
+
+function Update-DragTarget {
+  param([double]$Y)
+  if (-not $script:dragItem) { return }
+  $nestTarget = $null
+  $drop = @{ Mode = ''; Index = -1 }
+  $pc = 0
+  foreach ($t in $todos) { if ($t.Pinned) { $pc++ } }
+  if ($script:dragKind -eq 'top') {
+    for ($i = 0; $i -lt $todos.Count; $i++) {
+      if ($i -eq $script:dragIndex) { continue }
+      $m = Get-RowMetrics $i
+      if (-not $m) { continue }
+      if ($Y -lt $m.Top -or $Y -ge $m.Bottom) { continue }
+      if ($Y -gt $m.MainEnd) { $nestTarget = $todos[$i]; break }
+      $ratio = ($Y - $m.Top) / [Math]::Max(1.0, ($m.MainEnd - $m.Top))
+      if ($ratio -lt 0.25 -or $ratio -gt 0.75) {
+        $before = ($ratio -le 0.5)
+        $base = if ($i -lt $script:dragIndex) { $i } else { $i - 1 }
+        $newIdx = if ($before) { $base } else { $base + 1 }
+        if ($script:dragItem.Pinned) {
+          if ($newIdx -gt $pc - 1) { $newIdx = $pc - 1 }
+        } else {
+          if ($newIdx -lt $pc) { $newIdx = $pc }
+        }
+        if ($newIdx -lt 0) { $newIdx = 0 }
+        if ($newIdx -gt $todos.Count - 1) { $newIdx = $todos.Count - 1 }
+        if ($newIdx -ne $script:dragIndex) {
+          $todos.Move($script:dragIndex, $newIdx)
+          $script:dragIndex = $newIdx
+        }
+      } else {
+        $nestTarget = $todos[$i]
+      }
+      break
+    }
+    $drop = if ($nestTarget) { @{ Mode = 'nest'; Index = -1 } } else { @{ Mode = 'reorder'; Index = $script:dragIndex } }
+  } else {
+    $matched = $false
+    for ($i = 0; $i -lt $todos.Count; $i++) {
+      $m = Get-RowMetrics $i
+      if (-not $m) { continue }
+      if ($Y -lt $m.Top -or $Y -ge $m.Bottom) { continue }
+      $matched = $true
+      if ($Y -gt $m.MainEnd) {
+        $nestTarget = $todos[$i]
+      } else {
+        $ratio = ($Y - $m.Top) / [Math]::Max(1.0, ($m.MainEnd - $m.Top))
+        if ($ratio -lt 0.25 -or $ratio -gt 0.75) {
+          $idx = if ($ratio -le 0.5) { $i } else { $i + 1 }
+          if ($idx -lt $pc) { $idx = $pc }
+          if ($idx -gt $todos.Count) { $idx = $todos.Count }
+          $drop = @{ Mode = 'promote'; Index = $idx }
+        } else {
+          $nestTarget = $todos[$i]
+        }
+      }
+      break
+    }
+    if (-not $matched) {
+      $idx = if ($Y -lt 0) { $pc } else { $todos.Count }
+      if ($idx -lt $pc) { $idx = $pc }
+      $drop = @{ Mode = 'promote'; Index = $idx }
+    } elseif ($nestTarget) {
+      $drop = @{ Mode = 'nest'; Index = -1 }
+    }
+  }
+  $script:dragNestTarget = $nestTarget
+  $script:dragDrop = $drop
+  $hl = $null
+  if ($nestTarget) {
+    $ti = $todos.IndexOf($nestTarget)
+    if ($ti -ge 0) {
+      $m2 = Get-RowMetrics $ti
+      if ($m2) { $hl = $m2.Hl }
+    }
+  }
+  Set-DragHighlight $hl
+  if ($script:dragKind -eq 'top') {
+    if ($nestTarget) {
+      $dropHintText.Text = "松手放入「$(Get-ShortLabel $nestTarget)」"
+      $dropHint.Visibility = [System.Windows.Visibility]::Visible
+    } else {
+      $dropHint.Visibility = [System.Windows.Visibility]::Collapsed
+    }
+    Update-DragVisual
+  } else {
+    if ($nestTarget) {
+      if ($nestTarget -eq $script:dragParent) { $dropHintText.Text = '松手保持在此条中' }
+      else { $dropHintText.Text = "松手放入「$(Get-ShortLabel $nestTarget)」" }
+    } else {
+      $dropHintText.Text = '松手移到清单中成为独立待办'
+    }
+    $dropHint.Visibility = [System.Windows.Visibility]::Visible
+  }
+}
+
+function Complete-RowDrag {
+  param([bool]$Commit = $true)
+  $kind = $script:dragKind
+  $item = $script:dragItem
+  $moved = $script:dragMoved
+  $drop = $script:dragDrop
+  $parent = $script:dragParent
+  $nestTarget = $script:dragNestTarget
+  Reset-RowDrag
+  if (-not $Commit -or -not $moved -or -not $item) { return }
+  $changed = $false
+  if ($kind -eq 'top') {
+    if ($drop -and $drop.Mode -eq 'nest' -and $nestTarget -and $nestTarget -ne $item) {
+      $idx = $todos.IndexOf($item)
+      if ($idx -ge 0) {
+        $todos.RemoveAt($idx)
+        $item.Pinned = $false
+        $nestTarget.Children.Add($item)
+        while ($item.Children.Count -gt 0) {
+          $kid = $item.Children[0]
+          $item.Children.RemoveAt(0)
+          $nestTarget.Children.Add($kid)
+        }
+        $changed = $true
+      }
+    } else {
+      $changed = $true
+    }
+  } elseif ($kind -eq 'child' -and $parent) {
+    if ($drop -and $drop.Mode -eq 'nest' -and $nestTarget) {
+      if ($nestTarget -ne $parent -and $parent.Children.Remove($item)) {
+        $nestTarget.Children.Add($item)
+        $changed = $true
+      }
+    } elseif ($drop -and $drop.Mode -eq 'promote') {
+      if ($parent.Children.Remove($item)) {
+        $at = [int]$drop.Index
+        if ($at -lt 0) { $at = 0 }
+        if ($at -gt $todos.Count) { $at = $todos.Count }
+        $item.Pinned = $false
+        $todos.Insert($at, $item)
+        $changed = $true
+      }
+    }
+  }
+  if ($changed) { Save-Todos; Update-Summary; Update-DragVisual }
 }
 
 $ball.Add_MouseLeftButtonDown({
@@ -2035,6 +2341,7 @@ function Invoke-PanelDrag {
 $shell.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [System.Windows.RoutedEventHandler]{
   param($sender, $e)
   if (-not $script:isExpanded) { return }
+  if ($script:dragItem -or $script:rowPress) { return }
   $src = $e.OriginalSource
   if ($src -isnot [System.Windows.DependencyObject]) { return }
   $n = $src
@@ -2042,7 +2349,7 @@ $shell.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [
     if ($n -is [System.Windows.Controls.Primitives.ButtonBase] -or $n -is [System.Windows.Controls.TextBox]) { return }
     if ($n -is [System.Windows.FrameworkElement]) {
       $nm = $n.Name
-      if ($nm -eq 'Grip' -or $nm -eq 'PriorityChip' -or $nm -eq 'DateChip' -or $nm -eq 'NoteChip' -or $nm -eq 'SubChip' -or $nm -eq 'SubRow' -or $nm -eq 'SubDelete' -or $nm -eq 'Picker' -or $nm -eq 'NoteEditor' -or $nm -eq 'SubPicker' -or $nm -eq 'CanvasHost' -or $nm -eq 'ImageViewer' -or $nm -eq 'ResizeGrip') { return }
+      if ($nm -eq 'PriorityChip' -or $nm -eq 'DateChip' -or $nm -eq 'NoteChip' -or $nm -eq 'SubChip' -or $nm -eq 'SubRow' -or $nm -eq 'SubDelete' -or $nm -eq 'Picker' -or $nm -eq 'NoteEditor' -or $nm -eq 'SubPicker' -or $nm -eq 'CanvasHost' -or $nm -eq 'ImageViewer' -or $nm -eq 'ResizeGripTL' -or $nm -eq 'ResizeGripTR' -or $nm -eq 'ResizeGripBL' -or $nm -eq 'ResizeGripBR') { return }
     }
     if ($n -isnot [System.Windows.Media.Visual]) { return }
     $n = [System.Windows.Media.VisualTreeHelper]::GetParent($n)
@@ -2056,7 +2363,6 @@ $sizeBtn = $win.FindName('SizeBtn')
 $stayBtn = $win.FindName('StayBtn')
 $undoBtn = $win.FindName('UndoBtn')
 $themeBtn = $win.FindName('ThemeBtn')
-$resizeGrip = $win.FindName('ResizeGrip')
 $sizeBtn.Add_Click({ Toggle-PanelSize })
 $themeBtn.Add_Click({
   $script:theme = if ($script:theme -eq 'qoder') { 'glass' } else { 'qoder' }
@@ -2067,20 +2373,77 @@ $themeBtn.Add_Click({
   Save-Settings
 })
 
+function Get-CursorDip {
+  $sp = [System.Windows.Forms.Cursor]::Position
+  $m11 = 1.0
+  $m22 = 1.0
+  try {
+    $ps = [System.Windows.PresentationSource]::FromVisual($win)
+    if ($ps -and $ps.CompositionTarget) {
+      $m = $ps.CompositionTarget.TransformFromDevice
+      $m11 = $m.M11
+      $m22 = $m.M22
+    }
+  } catch { }
+  return [System.Windows.Point]::new($sp.X * $m11, $sp.Y * $m22)
+}
+
 function Set-PanelSizeLive {
   param([double]$W, [double]$H)
+  $r = $script:panelResize
+  if (-not $r) { return }
   $area = Get-WorkArea
-  $maxW = [Math]::Min(1600.0, $area.Right - $win.Left - 8.0 - 2 * $PAD)
-  $maxH = [Math]::Min(1200.0, $area.Bottom - $win.Top - 8.0 - 2 * $PAD)
-  if ($maxW -lt $MIN_PANEL_W) { $maxW = [double]$MIN_PANEL_W }
-  if ($maxH -lt $MIN_PANEL_H) { $maxH = [double]$MIN_PANEL_H }
-  $w = [Math]::Max([double]$MIN_PANEL_W, [Math]::Min($W, $maxW))
-  $h = [Math]::Max([double]$MIN_PANEL_H, [Math]::Min($H, $maxH))
-  $script:PANEL_W = [Math]::Round($w)
-  $script:PANEL_H = [Math]::Round($h)
+  $edge = [string]$r.Edge
+  $minL = $area.Left + 8.0
+  $minT = $area.Top + 8.0
+  $maxR = $area.Right - 8.0
+  $maxB = $area.Bottom - 8.0
+  $minWinW = $MIN_PANEL_W + 2 * $PAD
+  $minWinH = $MIN_PANEL_H + 2 * $PAD
+  $winW = $W + 2 * $PAD
+  $winH = $H + 2 * $PAD
+  if ($edge -eq 'BR' -or $edge -eq 'TR') {
+    $maxWinW = [Math]::Min(1600.0 + 2 * $PAD, $maxR - [double]$r.L0)
+  } else {
+    $maxWinW = [Math]::Min(1600.0 + 2 * $PAD, ([double]$r.L0 + [double]$r.W0) - $minL)
+  }
+  if ($edge -eq 'BR' -or $edge -eq 'BL') {
+    $maxWinH = [Math]::Min(1200.0 + 2 * $PAD, $maxB - [double]$r.T0)
+  } else {
+    $maxWinH = [Math]::Min(1200.0 + 2 * $PAD, ([double]$r.T0 + [double]$r.H0) - $minT)
+  }
+  if ($maxWinW -lt $minWinW) { $maxWinW = [double]$minWinW }
+  if ($maxWinH -lt $minWinH) { $maxWinH = [double]$minWinH }
+  $winW = [Math]::Max([double]$minWinW, [Math]::Min($winW, $maxWinW))
+  $winH = [Math]::Max([double]$minWinH, [Math]::Min($winH, $maxWinH))
+  $script:PANEL_W = [Math]::Round($winW - 2 * $PAD)
+  $script:PANEL_H = [Math]::Round($winH - 2 * $PAD)
+  $newWinW = $script:PANEL_W + 2 * $PAD
+  $newWinH = $script:PANEL_H + 2 * $PAD
+  $left = [double]$r.L0
+  $top = [double]$r.T0
+  if ($edge -eq 'BL' -or $edge -eq 'TL') { $left = ([double]$r.L0 + [double]$r.W0) - $newWinW }
+  if ($edge -eq 'TR' -or $edge -eq 'TL') { $top = ([double]$r.T0 + [double]$r.H0) - $newWinH }
   Update-PanelScale
-  $win.Width = $script:PANEL_W + 2 * $PAD
-  $win.Height = $script:PANEL_H + 2 * $PAD
+  $win.Width = $newWinW
+  $win.Height = $newWinH
+  $win.Left = $left
+  $win.Top = $top
+}
+
+function Sync-BallAnchor {
+  $area = Get-WorkArea
+  $pl = $win.Left + $PAD
+  $pt = $win.Top + $PAD
+  $oldLeft = $script:ballLeft
+  if ($null -eq $oldLeft) { $oldLeft = $pl }
+  if (($oldLeft + $BALL_SIZE / 2) -gt ($area.Left + $area.Width / 2)) {
+    $script:ballLeft = $pl + $script:PANEL_W - $BALL_SIZE
+  } else {
+    $script:ballLeft = $pl
+  }
+  $script:ballTop = $pt + ($script:PANEL_H - $BALL_SIZE) / 2
+  Clamp-Ball
 }
 
 function Complete-PanelResize {
@@ -2091,30 +2454,12 @@ function Complete-PanelResize {
   $script:panelW = [double]$script:PANEL_W
   $script:panelH = [double]$script:PANEL_H
   $script:largePanel = ($script:panelW -gt $DEFAULT_PANEL_W + 10 -or $script:panelH -gt $DEFAULT_PANEL_H + 10)
+  Sync-BallAnchor
   Sync-PanelButtons
   Save-Settings
   return $true
 }
 
-$resizeGrip.Add_MouseLeftButtonDown({
-  param($s, $e)
-  if ($script:anim -or $script:panelResize) { return }
-  $p = $e.GetPosition($win)
-  $script:panelResize = @{ SX = $p.X; SY = $p.Y; W0 = [double]$script:PANEL_W; H0 = [double]$script:PANEL_H; Moved = $false }
-  [void]$s.CaptureMouse()
-  $e.Handled = $true
-})
-$resizeGrip.Add_MouseMove({
-  param($s, $e)
-  $r = $script:panelResize
-  if (-not $r) { return }
-  $p = $e.GetPosition($win)
-  $dx = $p.X - $r.SX
-  $dy = $p.Y - $r.SY
-  if (-not $r.Moved -and [Math]::Abs($dx) -lt 2 -and [Math]::Abs($dy) -lt 2) { return }
-  $r.Moved = $true
-  Set-PanelSizeLive ($r.W0 + $dx) ($r.H0 + $dy)
-})
 $finishResize = {
   param($s, $e)
   if (-not $script:panelResize) { return }
@@ -2122,8 +2467,38 @@ $finishResize = {
   [void](Complete-PanelResize)
   $e.Handled = $true
 }
-$resizeGrip.Add_MouseLeftButtonUp($finishResize)
-$resizeGrip.Add_LostMouseCapture($finishResize)
+foreach ($g in $script:resizeGrips) {
+  $g.Tag = ([string]$g.Name).Substring(10)
+  $g.Add_MouseLeftButtonDown({
+    param($s, $e)
+    if ($script:anim -or $script:panelResize) { return }
+    $p = Get-CursorDip
+    $script:panelResize = @{ Edge = [string]$s.Tag; SX = $p.X; SY = $p.Y; W0 = [double]$win.Width; H0 = [double]$win.Height; L0 = [double]$win.Left; T0 = [double]$win.Top; Moved = $false }
+    try { [void]$s.CaptureMouse() } catch { }
+    $e.Handled = $true
+  })
+  $g.Add_MouseMove({
+    param($s, $e)
+    $r = $script:panelResize
+    if (-not $r) { return }
+    $p = Get-CursorDip
+    $dx = $p.X - $r.SX
+    $dy = $p.Y - $r.SY
+    if (-not $r.Moved -and [Math]::Abs($dx) -lt 2 -and [Math]::Abs($dy) -lt 2) { return }
+    $r.Moved = $true
+    $sx = if ($r.Edge -eq 'BL' -or $r.Edge -eq 'TL') { -1.0 } else { 1.0 }
+    $sy = if ($r.Edge -eq 'TR' -or $r.Edge -eq 'TL') { -1.0 } else { 1.0 }
+    Set-PanelSizeLive (($r.W0 - 2 * $PAD) + $sx * $dx) (($r.H0 - 2 * $PAD) + $sy * $dy)
+  })
+  $g.Add_MouseLeftButtonUp($finishResize)
+  $g.Add_LostMouseCapture($finishResize)
+}
+$topBtn.Add_Click({
+  $script:alwaysTop = -not $script:alwaysTop
+  Update-WindowTop
+  Sync-PanelButtons
+  Save-Settings
+})
 $stayBtn.Add_Click({
   $script:stayOpen = -not $script:stayOpen
   $script:foldTimer.Stop()
@@ -2172,33 +2547,52 @@ $inputBox.Add_TextChanged({
 
 $items.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [System.Windows.RoutedEventHandler]{
   param($sender, $e)
+  $script:rowPress = $null
+  if ($e.ChangedButton -ne [System.Windows.Input.MouseButton]::Left) { return }
   $src = $e.OriginalSource
   if ($src -isnot [System.Windows.DependencyObject]) { return }
   $el = $src
   $hit = $null
+  $rowEl = $null
+  $isButton = $false
   while ($el -and $el -ne $items) {
+    if ($el -is [System.Windows.Controls.Primitives.ButtonBase] -and $el -isnot [System.Windows.Controls.CheckBox]) { $isButton = $true; break }
     if ($el -is [System.Windows.FrameworkElement]) {
       $nm = $el.Name
-      if ($nm -eq 'Grip' -or $nm -eq 'PriorityChip' -or $nm -eq 'DateChip' -or $nm -eq 'NoteChip' -or $nm -eq 'SubChip' -or $nm -eq 'SubRow' -or $nm -eq 'SubDelete') { $hit = $el; break }
+      if ($nm -eq 'PriorityChip' -or $nm -eq 'DateChip' -or $nm -eq 'NoteChip' -or $nm -eq 'SubChip' -or $nm -eq 'SubRow' -or $nm -eq 'SubDelete') { $hit = $el; break }
+      if (-not $rowEl) {
+        $dc = $el.DataContext
+        if ($dc -is [TodoItem] -and $todos.Contains($dc)) { $rowEl = $el }
+      }
     }
     if ($el -isnot [System.Windows.Media.Visual]) { return }
     $el = [System.Windows.Media.VisualTreeHelper]::GetParent($el)
   }
-  if (-not $hit) { return }
+  if ($isButton) { return }
+  $p = $e.GetPosition($items)
+  if (-not $hit) {
+    if ($rowEl -and $rowEl.DataContext -is [TodoItem]) {
+      $script:rowPress = @{ Kind = 'top'; Item = $rowEl.DataContext; Parent = $null; X = $p.X; Y = $p.Y }
+    }
+    return
+  }
   $name = $hit.Name
   $todo = $hit.DataContext
   if ($todo -isnot [TodoItem]) { return }
+  if ($name -eq 'SubRow') {
+    foreach ($t in $todos) {
+      if ($t.Children.Contains($todo)) {
+        $script:rowPress = @{ Kind = 'child'; Item = $todo; Parent = $t; X = $p.X; Y = $p.Y }
+        $e.Handled = $true
+        return
+      }
+    }
+    return
+  }
   $e.Handled = $true
 
-  if ($name -eq 'Grip') {
-    $idx = $todos.IndexOf($todo)
-    if ($idx -lt 0) { return }
-    $script:dragItem = $todo
-    $script:dragIndex = $idx
-    $items.CaptureMouse()
-    Update-DragVisual
-  } elseif ($name -eq 'PriorityChip') {
-    $todo.Priority = if ($todo.Priority -eq 0) { 3 } elseif ($todo.Priority -eq 1) { 0 } else { $todo.Priority - 1 }
+  if ($name -eq 'PriorityChip') {
+    $todo.Priority = if ($todo.Priority -gt 0) { 0 } else { 3 }
     Save-Todos
     Update-Summary
   } elseif ($name -eq 'DateChip') {
@@ -2207,8 +2601,6 @@ $items.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [
     Open-NoteEditor $todo
   } elseif ($name -eq 'SubChip') {
     Open-SubPicker $todo
-  } elseif ($name -eq 'SubRow') {
-    Toggle-TodoState $todo
   } elseif ($name -eq 'SubDelete') {
     foreach ($t in $todos) {
       if ($t.Children.Contains($todo)) { $t.Children.Remove($todo); Save-Todos; Update-Summary; break }
@@ -2232,51 +2624,37 @@ function Toggle-Pin {
   Update-Summary
 }
 
-function Update-DragTarget {
-  param([double]$Y)
-  if (-not $script:dragItem) { return }
-  $pc = 0
-  foreach ($t in $todos) { if ($t.Pinned) { $pc++ } }
-  $target = -1
-  for ($i = 0; $i -lt $todos.Count; $i++) {
-    $c = $items.ItemContainerGenerator.ContainerFromIndex($i)
-    if (-not $c) { continue }
-    $top = $c.TranslatePoint((New-Object System.Windows.Point(0, 0)), $items).Y
-    if ($Y -ge $top -and $Y -lt ($top + $c.ActualHeight)) { $target = $i; break }
-  }
-  if ($target -lt 0) { return }
-  if ($script:dragItem.Pinned) { if ($target -ge $pc) { $target = $pc - 1 } }
-  else { if ($target -lt $pc) { $target = $pc } }
-  if ($target -ne $script:dragIndex) {
-    $todos.Move($script:dragIndex, $target)
-    $script:dragIndex = $target
-    Update-DragVisual
-  }
-}
-
-$items.Add_MouseMove({
+$items.AddHandler([System.Windows.UIElement]::MouseMoveEvent, [System.Windows.Input.MouseEventHandler]{
   param($sender, $e)
-  if (-not $script:dragItem) { return }
-  Update-DragTarget $e.GetPosition($items).Y
-})
+  $p = $e.GetPosition($items)
+  if ($script:rowPress) {
+    if ([System.Windows.Input.Mouse]::LeftButton -ne [System.Windows.Input.MouseButtonState]::Pressed) { $script:rowPress = $null; return }
+    if ([Math]::Abs($p.Y - [double]$script:rowPress.Y) -gt 4) { Start-RowDrag }
+  }
+  if ($script:dragItem) { Update-DragTarget $p.Y }
+}, $true)
 
-$items.Add_MouseLeftButtonUp({
+$items.AddHandler([System.Windows.UIElement]::MouseLeftButtonUpEvent, [System.Windows.Input.MouseButtonEventHandler]{
   param($sender, $e)
-  if (-not $script:dragItem) { return }
-  $items.ReleaseMouseCapture()
-  $script:dragItem = $null
-  $script:dragIndex = -1
-  Update-DragVisual
-  Save-Todos
-})
+  if ($script:dragItem) {
+    Complete-RowDrag -Commit $true
+    $e.Handled = $true
+    return
+  }
+  if ($script:rowPress) {
+    $press = $script:rowPress
+    $script:rowPress = $null
+    if ($press.Kind -eq 'child') {
+      Toggle-TodoState $press.Item
+      $e.Handled = $true
+    }
+  }
+}, $true)
 
-$items.Add_LostMouseCapture({
-  if (-not $script:dragItem) { return }
-  $script:dragItem = $null
-  $script:dragIndex = -1
-  Update-DragVisual
-  Save-Todos
-})
+$items.AddHandler([System.Windows.Input.Mouse]::LostMouseCaptureEvent, [System.Windows.Input.MouseEventHandler]{
+  param($sender, $e)
+  if ($script:dragItem -and $e.OriginalSource -eq $items) { Complete-RowDrag -Commit $true }
+}, $true)
 
 $items.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler]{
   param($sender, $e)
@@ -2495,6 +2873,7 @@ Load-Todos
 Load-Settings
 Apply-Theme
 Sync-PanelButtons
+Update-WindowTop
 Load-Canvas
 $viewFile = Join-Path $dataDir 'canvas-view.json'
 if ($script:cards.Count -and (Test-Path -LiteralPath $viewFile)) {
