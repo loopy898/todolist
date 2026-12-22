@@ -17,6 +17,7 @@ public class TodoItem : INotifyPropertyChanged
     private int _priority;
     private string _due;
     private bool _pinned;
+    private bool _memo;
     private string _note;
 
     public TodoItem()
@@ -54,6 +55,7 @@ public class TodoItem : INotifyPropertyChanged
         get { return _done; }
         set
         {
+            if (value && _memo) { value = false; }
             _done = value;
             if (value && _crossed) { _crossed = false; Raise("Crossed"); }
             Raise("Done");
@@ -69,6 +71,7 @@ public class TodoItem : INotifyPropertyChanged
         get { return _crossed; }
         set
         {
+            if (value && _memo) { value = false; }
             _crossed = value;
             if (value && _done) { _done = false; Raise("Done"); }
             Raise("Crossed");
@@ -78,6 +81,26 @@ public class TodoItem : INotifyPropertyChanged
             Raise("IsOverdue");
         }
     }
+
+    public bool Memo
+    {
+        get { return _memo; }
+        set
+        {
+            _memo = value;
+            if (value)
+            {
+                if (_done) { _done = false; Raise("Done"); }
+                if (_crossed) { _crossed = false; Raise("Crossed"); }
+            }
+            Raise("Memo");
+            Raise("MemoLabel");
+            Raise("HasMeta");
+            Raise("IsOverdue");
+        }
+    }
+
+    public string MemoLabel { get { return _memo ? "备忘" : "＋备忘"; } }
 
     public int Priority
     {
@@ -126,7 +149,7 @@ public class TodoItem : INotifyPropertyChanged
 
     public string NoteLabel { get { return string.IsNullOrEmpty(Note) ? "＋标注" : "标注"; } }
 
-    public bool HasMeta { get { return _priority > 0 || !string.IsNullOrEmpty(_due); } }
+    public bool HasMeta { get { return _memo || _priority > 0 || !string.IsNullOrEmpty(_due); } }
 
     public bool Pinned
     {
@@ -147,7 +170,7 @@ public class TodoItem : INotifyPropertyChanged
         {
             DateTime d;
             int diff;
-            if (_done || _crossed || !TryGetDue(out d, out diff)) { return false; }
+            if (_memo || _done || _crossed || !TryGetDue(out d, out diff)) { return false; }
             return diff < 0;
         }
     }
@@ -277,11 +300,12 @@ $imageExts = @('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tif', '.tiff', '.ico',
 $todos = New-Object 'System.Collections.ObjectModel.ObservableCollection[TodoItem]'
 
 function New-TodoItem {
-  param([string]$Text, [bool]$Done = $false, [bool]$Crossed = $false, [string]$Id, [int]$Priority = 0, [string]$Due, [bool]$Pinned = $false, [string]$Note = '')
+  param([string]$Text, [bool]$Done = $false, [bool]$Crossed = $false, [string]$Id, [int]$Priority = 0, [string]$Due, [bool]$Pinned = $false, [string]$Note = '', [bool]$Memo = $false)
   if (-not $Id) { $Id = [Guid]::NewGuid().ToString('N') }
   $item = New-Object TodoItem
   $item.Id = $Id
   $item.Text = $Text
+  $item.Memo = $Memo
   if ($Done) { $item.Done = $true } elseif ($Crossed) { $item.Crossed = $true }
   $item.Priority = $Priority
   $item.Due = $Due
@@ -310,7 +334,9 @@ function Load-Todos {
       if (-not $isDone) { $isCrossed = [bool]$t.Crossed }
       $note = ''
       if ($null -ne $t.Note) { $note = [string]$t.Note }
-      $item = New-TodoItem -Text $text -Done $isDone -Crossed $isCrossed -Id ([string]$t.Id) -Priority $prio -Due $due -Pinned ([bool]$t.Pinned) -Note $note
+      $isMemo = ($t.Memo -eq $true)
+      if ($isMemo) { $isDone = $false; $isCrossed = $false }
+      $item = New-TodoItem -Text $text -Done $isDone -Crossed $isCrossed -Id ([string]$t.Id) -Priority $prio -Due $due -Pinned ([bool]$t.Pinned) -Note $note -Memo $isMemo
       if ($null -ne $t.Children) {
         foreach ($c in @($t.Children)) {
           if (-not $c) { continue }
@@ -341,7 +367,7 @@ function Save-Todos {
     if (-not (Test-Path -LiteralPath $dataDir)) { New-Item -ItemType Directory -Path $dataDir | Out-Null }
     $data = @($todos | ForEach-Object {
       $kids = @($_.Children | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Crossed = $_.Crossed; Priority = $_.Priority; Due = $_.Due; Note = $_.Note } })
-      [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Crossed = $_.Crossed; Priority = $_.Priority; Due = $_.Due; Pinned = $_.Pinned; Note = $_.Note; Children = $kids }
+      [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Crossed = $_.Crossed; Priority = $_.Priority; Due = $_.Due; Pinned = $_.Pinned; Memo = $_.Memo; Note = $_.Note; Children = $kids }
     })
     $json = ConvertTo-Json -InputObject $data -Depth 5
     [System.IO.File]::WriteAllText($dataFile, $json, (New-Object System.Text.UTF8Encoding($false)))
@@ -355,8 +381,6 @@ function Load-Settings {
   try {
     $s = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($settingsFile))
     $script:stayOpen = ($s.StayOpen -eq $true)
-    $script:alwaysTop = $true
-    if ($s.PSObject.Properties.Name -contains 'AlwaysOnTop') { $script:alwaysTop = ($s.AlwaysOnTop -eq $true) }
     $themeName = [string]$s.Theme
     if ($themeName -eq 'qoder' -or $themeName -eq 'kraft') { $script:theme = 'qoder' } else { $script:theme = 'glass' }
     $pw = 0.0
@@ -388,7 +412,7 @@ function Save-Settings {
       Theme = $script:theme
       LargePanel = $script:largePanel
       StayOpen = $script:stayOpen
-      AlwaysOnTop = $script:alwaysTop
+      AlwaysOnTop = $script:stayOpen
     })
     [System.IO.File]::WriteAllText($settingsFile, $json, (New-Object System.Text.UTF8Encoding($false)))
   } catch { }
@@ -413,7 +437,6 @@ function Clamp-Ball {
 
 $script:largePanel = $false
 $script:stayOpen = $false
-$script:alwaysTop = $true
 $script:menuOpen = $false
 $script:lastDrop = [DateTime]::MinValue
 $script:deletedCards = New-Object System.Collections.ArrayList
@@ -461,13 +484,11 @@ function Sync-PanelButtons {
   $sizeBtn.Content = if ($isBig) { '↙' } else { '↗' }
   $sizeBtn.ToolTip = if ($isBig) { '还原面板 (F11)' } else { '放大面板 (F11)' }
   if ($script:stayOpen) { $stayBtn.Foreground = ConvertTo-Brush $p.AccentBrush } else { $stayBtn.Foreground = ConvertTo-Brush $p.MutedFg }
-  $stayBtn.ToolTip = if ($script:stayOpen) { '取消固定，失焦后自动收起' } else { '固定面板，切换窗口时保持展开' }
-  if ($script:alwaysTop) { $topBtn.Foreground = ConvertTo-Brush $p.AccentBrush } else { $topBtn.Foreground = ConvertTo-Brush $p.MutedFg }
-  $topBtn.ToolTip = if ($script:alwaysTop) { '窗口置顶已开启：始终显示在屏幕最上层，点击取消' } else { '窗口置顶：点击让面板始终显示在屏幕最上层' }
+  $stayBtn.ToolTip = if ($script:stayOpen) { '已固定：窗口置顶并保持展开，点击取消' } else { '固定：窗口置顶并保持展开，切换到其他窗口时自动收起' }
 }
 
 function Update-WindowTop {
-  $on = [bool]$script:alwaysTop
+  $on = [bool]$script:stayOpen
   try { $win.Topmost = $on } catch { }
   try {
     $h = [System.Windows.Interop.WindowInteropHelper]::new($win).Handle
@@ -607,9 +628,15 @@ $xaml = @'
                         StrokeDashArray="18" StrokeDashOffset="0" Opacity="0"/>
                   <Path x:Name="Cross" Data="M 7,7 L 15,15 M 15,7 L 7,15" Stroke="White" StrokeThickness="2.2"
                         StrokeStartLineCap="Round" StrokeEndLineCap="Round" Opacity="0"/>
+                  <TextBlock x:Name="MemoMark" Text="≡" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource MutedFg}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0" Visibility="Collapsed"/>
                 </Grid>
                 <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Top">
                   <TextBlock x:Name="Text" Text="{TemplateBinding Content}" TextWrapping="Wrap" FontSize="14" Foreground="{DynamicResource InkFg}"/>
+                  <TextBox x:Name="MemoText" Text="{Binding Text, Mode=OneWay}" TextWrapping="Wrap" FontSize="14" Foreground="{DynamicResource InkFg}"
+                           SelectionBrush="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0" Padding="0" Margin="0"
+                           IsReadOnly="True" IsReadOnlyCaretVisible="False" IsInactiveSelectionHighlightEnabled="True"
+                           AcceptsReturn="True" IsTabStop="False" VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled"
+                           Visibility="Collapsed" ToolTip="选中文字后点下方「转为待办」"/>
                   <TextBlock x:Name="NoteText" Text="{Binding Note}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedFg}" Margin="0,4,0,0" Visibility="Collapsed"/>
                   <ItemsControl x:Name="SubList" ItemsSource="{Binding Children}" Margin="0,6,0,0" Focusable="False">
                     <ItemsControl.ItemTemplate>
@@ -627,15 +654,27 @@ $xaml = @'
                             <Path x:Name="SubCross" Data="M 5,5 L 11,11 M 11,5 L 5,11" Stroke="White" StrokeThickness="1.8"
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round" Opacity="0"/>
                           </Grid>
-                          <TextBlock x:Name="SubText" Grid.Column="1" Text="{Binding Text}" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource InkFg}" Margin="7,0,4,0" IsHitTestVisible="False"/>
-                          <Border x:Name="SubDelete" Grid.Column="2" Width="20" Height="20" CornerRadius="10" Background="Transparent" VerticalAlignment="Top" Cursor="Hand" Opacity="0">
-                            <TextBlock Text="×" FontSize="14" Foreground="#FFFF3B30" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0" IsHitTestVisible="False"/>
-                          </Border>
+                          <StackPanel Grid.Column="1" Margin="7,0,2,0" IsHitTestVisible="False">
+                            <TextBlock x:Name="SubText" Text="{Binding Text}" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource InkFg}"/>
+                            <TextBlock x:Name="SubNote" Text="{Binding Note}" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource MutedFg}" Margin="0,2,0,0" Visibility="Collapsed"/>
+                          </StackPanel>
+                          <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
+                            <Border x:Name="SubNoteChip" CornerRadius="6" Padding="5,1" Margin="0,1,2,0" Background="{DynamicResource ChipBg}" Cursor="Hand" Opacity="0" VerticalAlignment="Top" ToolTip="给小条目加标注">
+                              <TextBlock Text="{Binding NoteLabel}" FontSize="10" Foreground="{DynamicResource MutedFg}" IsHitTestVisible="False"/>
+                            </Border>
+                            <Border x:Name="SubDelete" Width="20" Height="20" CornerRadius="10" Background="Transparent" VerticalAlignment="Top" Cursor="Hand" Opacity="0">
+                              <TextBlock Text="×" FontSize="14" Foreground="#FFFF3B30" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0" IsHitTestVisible="False"/>
+                            </Border>
+                          </StackPanel>
                         </Grid>
                         <DataTemplate.Triggers>
                           <Trigger SourceName="SubRow" Property="IsMouseOver" Value="True">
                             <Setter TargetName="SubDelete" Property="Opacity" Value="1"/>
+                            <Setter TargetName="SubNoteChip" Property="Opacity" Value="1"/>
                           </Trigger>
+                          <DataTrigger Binding="{Binding HasNote}" Value="True">
+                            <Setter TargetName="SubNote" Property="Visibility" Value="Visible"/>
+                          </DataTrigger>
                           <DataTrigger Binding="{Binding Done}" Value="True">
                             <Setter TargetName="SubRing" Property="Background" Value="{DynamicResource AccentBrush}"/>
                             <Setter TargetName="SubRing" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
@@ -667,6 +706,12 @@ $xaml = @'
                     <Border x:Name="SubChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource ChipBg}">
                       <TextBlock Text="＋小条目" FontSize="11" Foreground="{DynamicResource MutedFg}" IsHitTestVisible="False"/>
                     </Border>
+                    <Border x:Name="MemoChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource ChipBg}" ToolTip="备忘不显示勾选圆圈，正文可选中文字转为待办">
+                      <TextBlock x:Name="MemoChipText" Text="{Binding MemoLabel}" FontSize="11" Foreground="{DynamicResource MutedFg}" IsHitTestVisible="False"/>
+                    </Border>
+                    <Border x:Name="ConvertChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource SoftBg}" Visibility="Collapsed" ToolTip="把备忘里选中的文字变成一条新待办">
+                      <TextBlock Text="转为待办" FontSize="11" Foreground="{DynamicResource AccentBrush}" IsHitTestVisible="False"/>
+                    </Border>
                   </WrapPanel>
                 </StackPanel>
               </Grid>
@@ -680,6 +725,15 @@ $xaml = @'
               </DataTrigger>
               <DataTrigger Binding="{Binding Children.Count}" Value="0">
                 <Setter TargetName="SubList" Property="Visibility" Value="Collapsed"/>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding Memo}" Value="True">
+                <Setter TargetName="Ring" Property="Visibility" Value="Collapsed"/>
+                <Setter TargetName="MemoMark" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="Text" Property="Visibility" Value="Collapsed"/>
+                <Setter TargetName="MemoText" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="ConvertChip" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="MemoChipText" Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                <Setter TargetName="MemoChip" Property="Background" Value="{DynamicResource SoftBg}"/>
               </DataTrigger>
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="Row" Property="Background" Value="{DynamicResource RowBgHover}"/>
@@ -779,8 +833,12 @@ $xaml = @'
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
             <TextBlock x:Name="Summary" FontSize="12" Foreground="{DynamicResource MutedFg}" VerticalAlignment="Center" Margin="0,0,8,0"/>
             <Button x:Name="ThemeBtn" Content="&#xE790;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" FontSize="13" ToolTip="切换主题：毛玻璃 / Qoder 浅色"/>
-            <Button x:Name="StayBtn" Content="固定" Style="{StaticResource GhostButton}" Width="38" Height="28" Padding="0" FontSize="12"/>
-            <Button x:Name="TopBtn" Content="&#xE718;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" FontSize="11"/>
+            <Button x:Name="StayBtn" Style="{StaticResource GhostButton}" Height="28" Padding="8,0" FontSize="12">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="&#xE718;" FontFamily="Segoe MDL2 Assets" FontSize="11" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                <TextBlock Text="固定" FontSize="12" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Button>
             <Button x:Name="SizeBtn" Content="↗" Style="{StaticResource GhostButton}" Width="30" Height="28" Padding="0" FontSize="17"/>
             <Button x:Name="CollapseBtn" Content="–" Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" FontSize="16"/>
           </StackPanel>
@@ -1042,7 +1100,6 @@ $subInput = $win.FindName('SubInput')
 $subPlaceholder = $win.FindName('SubPlaceholder')
 $subCancel = $win.FindName('SubCancel')
 $subAdd = $win.FindName('SubAdd')
-$topBtn = $win.FindName('TopBtn')
 $dropHint = $win.FindName('DropHint')
 $dropHintText = $win.FindName('DropHintText')
 
@@ -1248,14 +1305,17 @@ function Update-Summary {
   $left = 0
   $done = 0
   $overdue = 0
+  $total = 0
   foreach ($t in $todos) {
+    if ($t.Memo) { continue }
+    $total++
     if ($t.Done) { $done++ } else { $left++ }
     if ($t.IsOverdue) { $overdue++ }
   }
 
   $summary.Text = if ($overdue -gt 0) { "未完成 $left · 逾期 $overdue" } else { "未完成 $left" }
 
-  if ($todos.Count -eq 0) {
+  if ($total -eq 0) {
     $badge.Text = '0'
     $badge.Foreground = ConvertTo-Brush $script:palette.MutedFg
   } elseif ($left -eq 0) {
@@ -1266,7 +1326,7 @@ function Update-Summary {
     $badge.Foreground = ConvertTo-Brush $script:palette.InkFg
   }
 
-  $progress = if ($todos.Count -gt 0) { $done / $todos.Count } else { 0 }
+  $progress = if ($total -gt 0) { $done / $total } else { 0 }
   $ringFg.StrokeDashOffset = $RING_C * (1 - $progress)
   $ringFg.Opacity = if ($progress -gt 0) { 1 } else { 0 }
 
@@ -1287,6 +1347,7 @@ function Add-FromInput {
 
 function Toggle-TodoState {
   param([TodoItem]$Todo)
+  if ($Todo.Memo) { return }
   if ($Todo.Done) {
     $Todo.Done = $false
     $Todo.Crossed = $true
@@ -1997,7 +2058,11 @@ function Hide-NoteEditor {
 function Open-NoteEditor {
   param([TodoItem]$Todo)
   $script:noteItem = $Todo
-  $noteItemLabel.Text = ($Todo.Text -replace "`r?`n", ' ')
+  $label = ($Todo.Text -replace "`r?`n", ' ')
+  foreach ($t in $todos) {
+    if ($t.Children.Contains($Todo)) { $label = '小条目：' + $label; break }
+  }
+  $noteItemLabel.Text = $label
   $noteInput.Text = $Todo.Note
   $noteEditor.Visibility = [System.Windows.Visibility]::Visible
   Update-ResizeGrips
@@ -2012,6 +2077,40 @@ function Save-NoteEditor {
   Save-Todos
   Hide-NoteEditor
   if ($script:isExpanded -and $script:view -eq 'todo') { [void]$inputBox.Focus() }
+}
+
+function Show-Hint {
+  param([string]$Text)
+  $dropHintText.Text = $Text
+  $dropHint.Visibility = [System.Windows.Visibility]::Visible
+  if ($script:hintTimer) { $script:hintTimer.Stop(); $script:hintTimer.Start() }
+}
+
+function Get-MemoBox {
+  param([TodoItem]$Todo)
+  $idx = $todos.IndexOf($Todo)
+  if ($idx -lt 0) { return $null }
+  $cp = $items.ItemContainerGenerator.ContainerFromIndex($idx)
+  if (-not $cp) { return $null }
+  $cb = $cp.ContentTemplate.FindName('Check', $cp)
+  if (-not $cb) { return $null }
+  try { return $cb.Template.FindName('MemoText', $cb) } catch { return $null }
+}
+
+function Convert-MemoSelection {
+  param([TodoItem]$Todo)
+  if (-not $Todo -or -not $Todo.Memo) { return }
+  $box = Get-MemoBox $Todo
+  $sel = ''
+  if ($box) { $sel = [string]$box.SelectedText }
+  $sel = (($sel -replace "`r`n", "`n") -replace "`r", "`n").Trim()
+  if (-not $sel) { Show-Hint '先在备忘里选中要转为待办的文字'; return }
+  $todos.Add((New-TodoItem -Text $sel))
+  if ($box) { $box.Select(0, 0) }
+  Save-Todos
+  Update-Summary
+  $scroller.ScrollToEnd()
+  Show-Hint '已转为待办'
 }
 
 function Update-SubHint {
@@ -2349,7 +2448,7 @@ $shell.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [
     if ($n -is [System.Windows.Controls.Primitives.ButtonBase] -or $n -is [System.Windows.Controls.TextBox]) { return }
     if ($n -is [System.Windows.FrameworkElement]) {
       $nm = $n.Name
-      if ($nm -eq 'PriorityChip' -or $nm -eq 'DateChip' -or $nm -eq 'NoteChip' -or $nm -eq 'SubChip' -or $nm -eq 'SubRow' -or $nm -eq 'SubDelete' -or $nm -eq 'Picker' -or $nm -eq 'NoteEditor' -or $nm -eq 'SubPicker' -or $nm -eq 'CanvasHost' -or $nm -eq 'ImageViewer' -or $nm -eq 'ResizeGripTL' -or $nm -eq 'ResizeGripTR' -or $nm -eq 'ResizeGripBL' -or $nm -eq 'ResizeGripBR') { return }
+      if ($nm -eq 'PriorityChip' -or $nm -eq 'DateChip' -or $nm -eq 'NoteChip' -or $nm -eq 'SubChip' -or $nm -eq 'SubRow' -or $nm -eq 'SubDelete' -or $nm -eq 'SubNoteChip' -or $nm -eq 'MemoChip' -or $nm -eq 'ConvertChip' -or $nm -eq 'Picker' -or $nm -eq 'NoteEditor' -or $nm -eq 'SubPicker' -or $nm -eq 'CanvasHost' -or $nm -eq 'ImageViewer' -or $nm -eq 'ResizeGripTL' -or $nm -eq 'ResizeGripTR' -or $nm -eq 'ResizeGripBL' -or $nm -eq 'ResizeGripBR') { return }
     }
     if ($n -isnot [System.Windows.Media.Visual]) { return }
     $n = [System.Windows.Media.VisualTreeHelper]::GetParent($n)
@@ -2493,19 +2592,20 @@ foreach ($g in $script:resizeGrips) {
   $g.Add_MouseLeftButtonUp($finishResize)
   $g.Add_LostMouseCapture($finishResize)
 }
-$topBtn.Add_Click({
-  $script:alwaysTop = -not $script:alwaysTop
+$stayBtn.Add_Click({
+  $script:stayOpen = -not $script:stayOpen
+  $script:foldTimer.Stop()
   Update-WindowTop
   Sync-PanelButtons
   Save-Settings
 })
-$stayBtn.Add_Click({
-  $script:stayOpen = -not $script:stayOpen
-  $script:foldTimer.Stop()
-  Sync-PanelButtons
-  Save-Settings
-})
 $undoBtn.Add_Click({ Undo-CardDeletion })
+$script:hintTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:hintTimer.Interval = [TimeSpan]::FromMilliseconds(1600)
+$script:hintTimer.Add_Tick({
+  $script:hintTimer.Stop()
+  if (-not $script:dragItem) { $dropHint.Visibility = [System.Windows.Visibility]::Collapsed }
+})
 $script:foldTimer = New-Object System.Windows.Threading.DispatcherTimer
 $script:foldTimer.Interval = [TimeSpan]::FromMilliseconds(420)
 $script:foldTimer.Add_Tick({
@@ -2556,10 +2656,11 @@ $items.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [
   $rowEl = $null
   $isButton = $false
   while ($el -and $el -ne $items) {
+    if ($el -is [System.Windows.Controls.TextBox]) { return }
     if ($el -is [System.Windows.Controls.Primitives.ButtonBase] -and $el -isnot [System.Windows.Controls.CheckBox]) { $isButton = $true; break }
     if ($el -is [System.Windows.FrameworkElement]) {
       $nm = $el.Name
-      if ($nm -eq 'PriorityChip' -or $nm -eq 'DateChip' -or $nm -eq 'NoteChip' -or $nm -eq 'SubChip' -or $nm -eq 'SubRow' -or $nm -eq 'SubDelete') { $hit = $el; break }
+      if ($nm -eq 'PriorityChip' -or $nm -eq 'DateChip' -or $nm -eq 'NoteChip' -or $nm -eq 'SubChip' -or $nm -eq 'SubRow' -or $nm -eq 'SubDelete' -or $nm -eq 'SubNoteChip' -or $nm -eq 'MemoChip' -or $nm -eq 'ConvertChip') { $hit = $el; break }
       if (-not $rowEl) {
         $dc = $el.DataContext
         if ($dc -is [TodoItem] -and $todos.Contains($dc)) { $rowEl = $el }
@@ -2597,8 +2698,14 @@ $items.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [
     Update-Summary
   } elseif ($name -eq 'DateChip') {
     Open-Picker $todo
-  } elseif ($name -eq 'NoteChip') {
+  } elseif ($name -eq 'NoteChip' -or $name -eq 'SubNoteChip') {
     Open-NoteEditor $todo
+  } elseif ($name -eq 'MemoChip') {
+    $todo.Memo = -not $todo.Memo
+    Save-Todos
+    Update-Summary
+  } elseif ($name -eq 'ConvertChip') {
+    Convert-MemoSelection $todo
   } elseif ($name -eq 'SubChip') {
     Open-SubPicker $todo
   } elseif ($name -eq 'SubDelete') {
@@ -2662,6 +2769,7 @@ $items.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [
   if ($btn -is [System.Windows.Controls.CheckBox]) {
     $todo = $btn.DataContext
     if ($todo -isnot [TodoItem]) { return }
+    if ($todo.Memo) { return }
     Toggle-TodoState $todo
     return
   }
