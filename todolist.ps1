@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 
 Add-Type -TypeDefinition @'
 using System;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -16,6 +17,15 @@ public class TodoItem : INotifyPropertyChanged
     private int _priority;
     private string _due;
     private bool _pinned;
+    private string _note;
+
+    public TodoItem()
+    {
+        _note = "";
+        Children = new ObservableCollection<TodoItem>();
+    }
+
+    public ObservableCollection<TodoItem> Children { get; private set; }
 
     public event PropertyChangedEventHandler PropertyChanged;
 
@@ -97,6 +107,24 @@ public class TodoItem : INotifyPropertyChanged
             Raise("IsOverdue");
         }
     }
+
+    public string Note
+    {
+        get { return _note ?? ""; }
+        set
+        {
+            string v = value ?? "";
+            if ((_note ?? "") == v) { return; }
+            _note = v;
+            Raise("Note");
+            Raise("NoteLabel");
+            Raise("HasNote");
+        }
+    }
+
+    public bool HasNote { get { return !string.IsNullOrEmpty(Note); } }
+
+    public string NoteLabel { get { return string.IsNullOrEmpty(Note) ? "＋标注" : "标注"; } }
 
     public bool HasMeta { get { return _priority > 0 || !string.IsNullOrEmpty(_due); } }
 
@@ -219,6 +247,12 @@ $PANEL_H = 500
 $PANEL_R = 26
 $PAD = 14
 $RING_C = 138.23
+$DEFAULT_PANEL_W = 360
+$DEFAULT_PANEL_H = 500
+$LARGE_PANEL_W = 610
+$LARGE_PANEL_H = 750
+$MIN_PANEL_W = 290
+$MIN_PANEL_H = 340
 
 $created = $false
 $mutex = New-Object System.Threading.Mutex($true, 'todolist', [ref]$created)
@@ -233,7 +267,7 @@ $imageExts = @('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tif', '.tiff', '.ico',
 $todos = New-Object 'System.Collections.ObjectModel.ObservableCollection[TodoItem]'
 
 function New-TodoItem {
-  param([string]$Text, [bool]$Done = $false, [bool]$Crossed = $false, [string]$Id, [int]$Priority = 0, [string]$Due, [bool]$Pinned = $false)
+  param([string]$Text, [bool]$Done = $false, [bool]$Crossed = $false, [string]$Id, [int]$Priority = 0, [string]$Due, [bool]$Pinned = $false, [string]$Note = '')
   if (-not $Id) { $Id = [Guid]::NewGuid().ToString('N') }
   $item = New-Object TodoItem
   $item.Id = $Id
@@ -242,6 +276,7 @@ function New-TodoItem {
   $item.Priority = $Priority
   $item.Due = $Due
   $item.Pinned = $Pinned
+  $item.Note = $Note
   return $item
 }
 
@@ -262,7 +297,20 @@ function Load-Todos {
       $isDone = [bool]$t.Done
       $isCrossed = $false
       if (-not $isDone) { $isCrossed = [bool]$t.Crossed }
-      $item = New-TodoItem -Text $text -Done $isDone -Crossed $isCrossed -Id ([string]$t.Id) -Priority $prio -Due $due -Pinned ([bool]$t.Pinned)
+      $note = ''
+      if ($null -ne $t.Note) { $note = [string]$t.Note }
+      $item = New-TodoItem -Text $text -Done $isDone -Crossed $isCrossed -Id ([string]$t.Id) -Priority $prio -Due $due -Pinned ([bool]$t.Pinned) -Note $note
+      if ($null -ne $t.Children) {
+        foreach ($c in @($t.Children)) {
+          if (-not $c) { continue }
+          $ct = [string]$c.Text
+          if ([string]::IsNullOrWhiteSpace($ct)) { continue }
+          $cDone = [bool]$c.Done
+          $cCrossed = $false
+          if (-not $cDone) { $cCrossed = [bool]$c.Crossed }
+          $item.Children.Add((New-TodoItem -Text $ct -Done $cDone -Crossed $cCrossed -Id ([string]$c.Id)))
+        }
+      }
       if ($item.Pinned) { $pinned.Add($item) } else { $normal.Add($item) }
     }
     foreach ($x in $pinned) { $todos.Add($x) }
@@ -274,9 +322,10 @@ function Save-Todos {
   try {
     if (-not (Test-Path -LiteralPath $dataDir)) { New-Item -ItemType Directory -Path $dataDir | Out-Null }
     $data = @($todos | ForEach-Object {
-      [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Crossed = $_.Crossed; Priority = $_.Priority; Due = $_.Due; Pinned = $_.Pinned }
+      $kids = @($_.Children | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Crossed = $_.Crossed } })
+      [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Crossed = $_.Crossed; Priority = $_.Priority; Due = $_.Due; Pinned = $_.Pinned; Note = $_.Note; Children = $kids }
     })
-    $json = ConvertTo-Json -InputObject $data -Depth 3
+    $json = ConvertTo-Json -InputObject $data -Depth 5
     [System.IO.File]::WriteAllText($dataFile, $json, (New-Object System.Text.UTF8Encoding($false)))
   } catch { }
 }
@@ -287,8 +336,20 @@ function Load-Settings {
   if (-not (Test-Path -LiteralPath $settingsFile)) { return }
   try {
     $s = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($settingsFile))
-    $script:largePanel = ($s.LargePanel -eq $true)
     $script:stayOpen = ($s.StayOpen -eq $true)
+    $themeName = [string]$s.Theme
+    if ($themeName -eq 'qoder' -or $themeName -eq 'kraft') { $script:theme = 'qoder' } else { $script:theme = 'glass' }
+    $pw = 0.0
+    $ph = 0.0
+    if ($null -ne $s.PanelW) { $pw = [double]$s.PanelW }
+    if ($null -ne $s.PanelH) { $ph = [double]$s.PanelH }
+    if ($pw -le 0 -or $ph -le 0) {
+      if ($s.LargePanel -eq $true) { $pw = $LARGE_PANEL_W; $ph = $LARGE_PANEL_H }
+      else { $pw = $DEFAULT_PANEL_W; $ph = $DEFAULT_PANEL_H }
+    }
+    $script:panelW = [Math]::Max($MIN_PANEL_W, [Math]::Min($pw, 1600.0))
+    $script:panelH = [Math]::Max($MIN_PANEL_H, [Math]::Min($ph, 1200.0))
+    $script:largePanel = ($script:panelW -gt $DEFAULT_PANEL_W + 10 -or $script:panelH -gt $DEFAULT_PANEL_H + 10)
     if ($s -and $null -ne $s.Left -and $null -ne $s.Top) {
       $script:ballLeft = [double]$s.Left
       $script:ballTop = [double]$s.Top
@@ -302,6 +363,9 @@ function Save-Settings {
     $json = ConvertTo-Json -InputObject ([pscustomobject]@{
       Left = [Math]::Round($script:ballLeft, 1)
       Top = [Math]::Round($script:ballTop, 1)
+      PanelW = [Math]::Round($script:panelW, 1)
+      PanelH = [Math]::Round($script:panelH, 1)
+      Theme = $script:theme
       LargePanel = $script:largePanel
       StayOpen = $script:stayOpen
     })
@@ -331,9 +395,13 @@ $script:stayOpen = $false
 $script:menuOpen = $false
 $script:lastDrop = [DateTime]::MinValue
 $script:deletedCards = New-Object System.Collections.ArrayList
+$script:panelW = $DEFAULT_PANEL_W
+$script:panelH = $DEFAULT_PANEL_H
+$script:theme = 'glass'
+$script:panelResize = $null
 Add-Type -AssemblyName System.Windows.Forms
 
-function Get-PanelPos {
+function Get-WorkArea {
   $area = [System.Windows.SystemParameters]::WorkArea
   try {
     $handle = [System.Windows.Interop.WindowInteropHelper]::new($win).Handle
@@ -341,18 +409,22 @@ function Get-PanelPos {
     $matrix = [System.Windows.PresentationSource]::FromVisual($win).CompositionTarget.TransformFromDevice
     $area = [System.Windows.Rect]::new(($screen.Left*$matrix.M11),($screen.Top*$matrix.M22),($screen.Width*$matrix.M11),($screen.Height*$matrix.M22))
   } catch { }
-  $wide = 360.0
-  $high = 500.0
-  $scale = 1.0
-  if ($script:largePanel) {
-    $wide = 610.0
-    $high = 750.0
-    $scale = 1.22
-  }
-  $script:PANEL_W = [Math]::Min($wide, ($area.Width - 24.0))
-  $script:PANEL_H = [Math]::Min($high, ($area.Height - 24.0))
-  $scale = [Math]::Min($scale,[Math]::Min(($PANEL_W/360.0),($PANEL_H/500.0)))
-  $panel.LayoutTransform = [System.Windows.Media.ScaleTransform]::new($scale,$scale)
+  return $area
+}
+
+function Update-PanelScale {
+  $r = [Math]::Min(($script:PANEL_W / 360.0), ($script:PANEL_H / 500.0))
+  $sc = 1.0 + ($r - 1.0) * 0.45
+  if ($sc -lt 0.80) { $sc = 0.80 }
+  if ($sc -gt 1.55) { $sc = 1.55 }
+  $panel.LayoutTransform = [System.Windows.Media.ScaleTransform]::new($sc, $sc)
+}
+
+function Get-PanelPos {
+  $area = Get-WorkArea
+  $script:PANEL_W = [Math]::Max($MIN_PANEL_W, [Math]::Min($script:panelW, ($area.Width - 24.0)))
+  $script:PANEL_H = [Math]::Max($MIN_PANEL_H, [Math]::Min($script:panelH, ($area.Height - 24.0)))
+  Update-PanelScale
   $left = $script:ballLeft
   if (($left + $BALL_SIZE/2) -gt ($area.Left + $area.Width/2)) { $left += $BALL_SIZE - $PANEL_W }
   $top = $script:ballTop + ($BALL_SIZE - $PANEL_H)/2
@@ -362,15 +434,25 @@ function Get-PanelPos {
 }
 
 function Sync-PanelButtons {
-  $sizeBtn.Content = if ($script:largePanel) { '↙' } else { '↗' }
-  $sizeBtn.ToolTip = if ($script:largePanel) { '还原面板 (F11)' } else { '放大面板 (F11)' }
-  $stayBtn.Foreground = if ($script:stayOpen) { [System.Windows.Media.Brushes]::DodgerBlue } else { [System.Windows.Media.Brushes]::Gray }
+  $p = $script:palette
+  $isBig = ($script:panelW -gt $DEFAULT_PANEL_W + 10 -or $script:panelH -gt $DEFAULT_PANEL_H + 10)
+  $sizeBtn.Content = if ($isBig) { '↙' } else { '↗' }
+  $sizeBtn.ToolTip = if ($isBig) { '还原面板 (F11)' } else { '放大面板 (F11)' }
+  if ($script:stayOpen) { $stayBtn.Foreground = ConvertTo-Brush $p.AccentBrush } else { $stayBtn.Foreground = ConvertTo-Brush $p.MutedFg }
   $stayBtn.ToolTip = if ($script:stayOpen) { '取消固定，失焦后自动收起' } else { '固定面板，切换窗口时保持展开' }
 }
 
 function Toggle-PanelSize {
   if (-not $script:isExpanded) { return }
-  $script:largePanel = -not $script:largePanel
+  $isBig = ($script:panelW -gt $DEFAULT_PANEL_W + 10 -or $script:panelH -gt $DEFAULT_PANEL_H + 10)
+  if ($isBig) {
+    $script:panelW = $DEFAULT_PANEL_W
+    $script:panelH = $DEFAULT_PANEL_H
+  } else {
+    $script:panelW = $LARGE_PANEL_W
+    $script:panelH = $LARGE_PANEL_H
+  }
+  $script:largePanel = -not $isBig
   Sync-PanelButtons
   Set-Expanded -Open $true -Resize
   Save-Settings
@@ -387,7 +469,7 @@ $xaml = @'
   <Window.Resources>
     <Style x:Key="GhostButton" TargetType="Button">
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Foreground" Value="#FF3A3A3C"/>
+      <Setter Property="Foreground" Value="{DynamicResource GhostFg}"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
@@ -396,10 +478,10 @@ $xaml = @'
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Bg" Property="Background" Value="#14000000"/>
+                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource GhostHover}"/>
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="Bg" Property="Background" Value="#24000000"/>
+                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource GhostPressed}"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -414,15 +496,15 @@ $xaml = @'
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="Bg" CornerRadius="14" Background="#FF0A84FF">
+            <Border x:Name="Bg" CornerRadius="14" Background="{DynamicResource AccentBrush}">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Bg" Property="Background" Value="#FF3A9BFF"/>
+                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentHover}"/>
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="Bg" Property="Background" Value="#FF0070D8"/>
+                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentPressed}"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -432,19 +514,19 @@ $xaml = @'
 
     <Style x:Key="SoftButton" TargetType="Button">
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Foreground" Value="#FF1C1C1E"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkFg}"/>
       <Setter Property="FontSize" Value="13"/>
       <Setter Property="Height" Value="34"/>
       <Setter Property="Margin" Value="0,0,8,8"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="Bg" CornerRadius="10" Background="#FFF2F2F7" BorderBrush="#14000000" BorderThickness="1">
+            <Border x:Name="Bg" CornerRadius="10" Background="{DynamicResource SoftBg}" BorderBrush="{DynamicResource SoftBorder}" BorderThickness="1">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Bg" Property="Background" Value="#FFE5E5EA"/>
+                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource SoftHover}"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -454,7 +536,7 @@ $xaml = @'
 
     <Style x:Key="TabButton" TargetType="Button">
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Foreground" Value="#FF8E8E93"/>
+      <Setter Property="Foreground" Value="{DynamicResource MutedFg}"/>
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="Template">
@@ -478,7 +560,7 @@ $xaml = @'
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="CheckBox">
-            <Border x:Name="Row" CornerRadius="14" Background="#F2FFFFFF" BorderBrush="#1A000000" BorderThickness="1" Padding="30,9,12,9">
+            <Border x:Name="Row" CornerRadius="14" Background="{DynamicResource RowBg}" BorderBrush="{DynamicResource RowBorder}" BorderThickness="1" Padding="30,9,12,9">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="Auto"/>
@@ -486,7 +568,7 @@ $xaml = @'
                   <ColumnDefinition Width="56"/>
                 </Grid.ColumnDefinitions>
                 <Grid Grid.Column="0" Width="22" Height="22" VerticalAlignment="Top">
-                  <Border x:Name="Ring" CornerRadius="11" BorderThickness="2" BorderBrush="#FFC7C7CC" Background="#FFFFFFFF"/>
+                  <Border x:Name="Ring" CornerRadius="11" BorderThickness="2" BorderBrush="{DynamicResource RingBorder}" Background="{DynamicResource RingBg}"/>
                   <Path x:Name="Tick" Data="M 5.5,11.5 L 9.5,15.5 L 16.5,7" Stroke="White" StrokeThickness="2.4"
                         StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                         StrokeDashArray="18" StrokeDashOffset="0" Opacity="0"/>
@@ -494,16 +576,65 @@ $xaml = @'
                         StrokeStartLineCap="Round" StrokeEndLineCap="Round" Opacity="0"/>
                 </Grid>
                 <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Top">
-                  <TextBlock x:Name="Text" Text="{TemplateBinding Content}" TextWrapping="Wrap" FontSize="14" Foreground="#FF1C1C1E"/>
-                  <StackPanel x:Name="Meta" Orientation="Horizontal" Margin="0,5,0,0" Visibility="Collapsed">
-                    <Border x:Name="PriorityChip" CornerRadius="8" Padding="7,2" Margin="0,0,6,0" Cursor="Hand"
+                  <TextBlock x:Name="Text" Text="{TemplateBinding Content}" TextWrapping="Wrap" FontSize="14" Foreground="{DynamicResource InkFg}"/>
+                  <TextBlock x:Name="NoteText" Text="{Binding Note}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedFg}" Margin="0,4,0,0" Visibility="Collapsed"/>
+                  <ItemsControl x:Name="SubList" ItemsSource="{Binding Children}" Margin="0,6,0,0" Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate>
+                        <Grid x:Name="SubRow" Background="Transparent" Cursor="Hand" Margin="0,1,0,1" ToolTip="点击切换：未标记 → 已完成(勾) → 未完成(叉)">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                          </Grid.ColumnDefinitions>
+                          <Grid Grid.Column="0" Width="16" Height="16" VerticalAlignment="Top" Margin="0,2,0,0">
+                            <Border x:Name="SubRing" CornerRadius="8" BorderThickness="1.6" BorderBrush="{DynamicResource RingBorder}" Background="{DynamicResource RingBg}"/>
+                            <Path x:Name="SubTick" Data="M 4,8.2 L 7,11.2 L 12,5.2" Stroke="White" StrokeThickness="1.9"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Opacity="0"/>
+                            <Path x:Name="SubCross" Data="M 5,5 L 11,11 M 11,5 L 5,11" Stroke="White" StrokeThickness="1.8"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" Opacity="0"/>
+                          </Grid>
+                          <TextBlock x:Name="SubText" Grid.Column="1" Text="{Binding Text}" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource InkFg}" Margin="7,0,4,0" IsHitTestVisible="False"/>
+                          <Border x:Name="SubDelete" Grid.Column="2" Width="20" Height="20" CornerRadius="10" Background="Transparent" VerticalAlignment="Top" Cursor="Hand" Opacity="0">
+                            <TextBlock Text="×" FontSize="14" Foreground="#FFFF3B30" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0" IsHitTestVisible="False"/>
+                          </Border>
+                        </Grid>
+                        <DataTemplate.Triggers>
+                          <Trigger SourceName="SubRow" Property="IsMouseOver" Value="True">
+                            <Setter TargetName="SubDelete" Property="Opacity" Value="1"/>
+                          </Trigger>
+                          <DataTrigger Binding="{Binding Done}" Value="True">
+                            <Setter TargetName="SubRing" Property="Background" Value="{DynamicResource AccentBrush}"/>
+                            <Setter TargetName="SubRing" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            <Setter TargetName="SubTick" Property="Opacity" Value="1"/>
+                            <Setter TargetName="SubText" Property="TextDecorations" Value="Strikethrough"/>
+                            <Setter TargetName="SubText" Property="Foreground" Value="{DynamicResource MutedFg}"/>
+                          </DataTrigger>
+                          <DataTrigger Binding="{Binding Crossed}" Value="True">
+                            <Setter TargetName="SubRing" Property="Background" Value="#FFFF3B30"/>
+                            <Setter TargetName="SubRing" Property="BorderBrush" Value="#FFFF3B30"/>
+                            <Setter TargetName="SubCross" Property="Opacity" Value="1"/>
+                            <Setter TargetName="SubText" Property="Foreground" Value="{DynamicResource MutedFg}"/>
+                          </DataTrigger>
+                        </DataTemplate.Triggers>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <WrapPanel x:Name="Meta" Margin="0,5,0,0" Visibility="Collapsed">
+                    <Border x:Name="PriorityChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand"
                             Background="{Binding PriorityBg}">
                       <TextBlock Text="{Binding PriorityLabel}" FontSize="11" Foreground="{Binding PriorityColor}" IsHitTestVisible="False"/>
                     </Border>
-                    <Border x:Name="DateChip" CornerRadius="8" Padding="7,2" Cursor="Hand" Background="{Binding DueBg}">
+                    <Border x:Name="DateChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{Binding DueBg}">
                       <TextBlock Text="{Binding DueLabel}" FontSize="11" Foreground="{Binding DueColor}" IsHitTestVisible="False"/>
                     </Border>
-                  </StackPanel>
+                    <Border x:Name="NoteChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource ChipBg}">
+                      <TextBlock Text="{Binding NoteLabel}" FontSize="11" Foreground="{DynamicResource MutedFg}" IsHitTestVisible="False"/>
+                    </Border>
+                    <Border x:Name="SubChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource ChipBg}">
+                      <TextBlock Text="＋小条目" FontSize="11" Foreground="{DynamicResource MutedFg}" IsHitTestVisible="False"/>
+                    </Border>
+                  </WrapPanel>
                 </StackPanel>
               </Grid>
             </Border>
@@ -511,22 +642,28 @@ $xaml = @'
               <DataTrigger Binding="{Binding HasMeta}" Value="True">
                 <Setter TargetName="Meta" Property="Visibility" Value="Visible"/>
               </DataTrigger>
+              <DataTrigger Binding="{Binding HasNote}" Value="True">
+                <Setter TargetName="NoteText" Property="Visibility" Value="Visible"/>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding Children.Count}" Value="0">
+                <Setter TargetName="SubList" Property="Visibility" Value="Collapsed"/>
+              </DataTrigger>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Row" Property="Background" Value="#F5FFFFFF"/>
+                <Setter TargetName="Row" Property="Background" Value="{DynamicResource RowBgHover}"/>
                 <Setter TargetName="Meta" Property="Visibility" Value="Visible"/>
               </Trigger>
               <DataTrigger Binding="{Binding Done}" Value="True">
-                <Setter TargetName="Ring" Property="Background" Value="#FF0A84FF"/>
-                <Setter TargetName="Ring" Property="BorderBrush" Value="#FF0A84FF"/>
+                <Setter TargetName="Ring" Property="Background" Value="{DynamicResource AccentBrush}"/>
+                <Setter TargetName="Ring" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
                 <Setter TargetName="Tick" Property="Opacity" Value="1"/>
                 <Setter TargetName="Text" Property="TextDecorations" Value="Strikethrough"/>
-                <Setter TargetName="Text" Property="Foreground" Value="#FF8E8E93"/>
+                <Setter TargetName="Text" Property="Foreground" Value="{DynamicResource MutedFg}"/>
               </DataTrigger>
               <DataTrigger Binding="{Binding Crossed}" Value="True">
                 <Setter TargetName="Ring" Property="Background" Value="#FFFF3B30"/>
                 <Setter TargetName="Ring" Property="BorderBrush" Value="#FFFF3B30"/>
                 <Setter TargetName="Cross" Property="Opacity" Value="1"/>
-                <Setter TargetName="Text" Property="Foreground" Value="#FF8E8E93"/>
+                <Setter TargetName="Text" Property="Foreground" Value="{DynamicResource MutedFg}"/>
               </DataTrigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -549,12 +686,12 @@ $xaml = @'
               <RowDefinition/>
               <RowDefinition/>
             </Grid.RowDefinitions>
-            <Ellipse Grid.Row="0" Grid.Column="0" Width="2.4" Height="2.4" Fill="#FFB8B8BD"/>
-            <Ellipse Grid.Row="0" Grid.Column="1" Width="2.4" Height="2.4" Fill="#FFB8B8BD"/>
-            <Ellipse Grid.Row="1" Grid.Column="0" Width="2.4" Height="2.4" Fill="#FFB8B8BD"/>
-            <Ellipse Grid.Row="1" Grid.Column="1" Width="2.4" Height="2.4" Fill="#FFB8B8BD"/>
-            <Ellipse Grid.Row="2" Grid.Column="0" Width="2.4" Height="2.4" Fill="#FFB8B8BD"/>
-            <Ellipse Grid.Row="2" Grid.Column="1" Width="2.4" Height="2.4" Fill="#FFB8B8BD"/>
+            <Ellipse Grid.Row="0" Grid.Column="0" Width="2.4" Height="2.4" Fill="{DynamicResource GripDot}"/>
+            <Ellipse Grid.Row="0" Grid.Column="1" Width="2.4" Height="2.4" Fill="{DynamicResource GripDot}"/>
+            <Ellipse Grid.Row="1" Grid.Column="0" Width="2.4" Height="2.4" Fill="{DynamicResource GripDot}"/>
+            <Ellipse Grid.Row="1" Grid.Column="1" Width="2.4" Height="2.4" Fill="{DynamicResource GripDot}"/>
+            <Ellipse Grid.Row="2" Grid.Column="0" Width="2.4" Height="2.4" Fill="{DynamicResource GripDot}"/>
+            <Ellipse Grid.Row="2" Grid.Column="1" Width="2.4" Height="2.4" Fill="{DynamicResource GripDot}"/>
           </Grid>
         </Border>
         <Button x:Name="Pin" Content="&#xE718;" FontFamily="Segoe MDL2 Assets" FontSize="11" Style="{StaticResource GhostButton}"
@@ -601,15 +738,15 @@ $xaml = @'
             </RadialGradientBrush>
           </Ellipse.Fill>
         </Ellipse>
-        <Ellipse x:Name="RingBg" Width="44" Height="44" Stroke="#1F000000" StrokeThickness="3"/>
-        <Ellipse x:Name="RingFg" Width="44" Height="44" Stroke="#FF0A84FF" StrokeThickness="3"
+        <Ellipse x:Name="RingBg" Width="44" Height="44" Stroke="{DynamicResource BallRing}" StrokeThickness="3"/>
+        <Ellipse x:Name="RingFg" Width="44" Height="44" Stroke="{DynamicResource AccentBrush}" StrokeThickness="3"
                  StrokeDashArray="138.23" StrokeDashOffset="138.23" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                  RenderTransformOrigin="0.5,0.5" Opacity="0">
           <Ellipse.RenderTransform>
             <RotateTransform Angle="-90"/>
           </Ellipse.RenderTransform>
         </Ellipse>
-        <TextBlock x:Name="Badge" Text="0" FontSize="17" FontWeight="SemiBold" Foreground="#FF8E8E93"
+        <TextBlock x:Name="Badge" Text="0" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource MutedFg}"
                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Grid>
 
@@ -623,16 +760,17 @@ $xaml = @'
         </Grid.RowDefinitions>
 
         <Grid x:Name="Header" Grid.Row="0" Background="Transparent" Cursor="SizeAll">
-          <TextBlock Text="todolist" FontSize="17" FontWeight="SemiBold" Foreground="#FF1C1C1E" VerticalAlignment="Center" Margin="4,0,0,0"/>
+          <TextBlock Text="todolist" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource InkFg}" VerticalAlignment="Center" Margin="4,0,0,0"/>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-            <TextBlock x:Name="Summary" FontSize="12" Foreground="#FF8E8E93" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <TextBlock x:Name="Summary" FontSize="12" Foreground="{DynamicResource MutedFg}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <Button x:Name="ThemeBtn" Content="&#xE790;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" FontSize="13" ToolTip="切换主题：毛玻璃 / Qoder 浅色"/>
             <Button x:Name="StayBtn" Content="固定" Style="{StaticResource GhostButton}" Width="38" Height="28" Padding="0" FontSize="12"/>
             <Button x:Name="SizeBtn" Content="↗" Style="{StaticResource GhostButton}" Width="30" Height="28" Padding="0" FontSize="17"/>
             <Button x:Name="CollapseBtn" Content="–" Style="{StaticResource GhostButton}" Width="28" Height="28" Padding="0" FontSize="16"/>
           </StackPanel>
         </Grid>
 
-        <Border Grid.Row="1" Margin="0,8,0,0" Height="28" CornerRadius="10" Background="#14000000">
+        <Border Grid.Row="1" Margin="0,8,0,0" Height="28" CornerRadius="10" Background="{DynamicResource TabTrackBg}">
           <Grid>
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*"/>
@@ -648,34 +786,35 @@ $xaml = @'
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
-          <Border Grid.Column="0" CornerRadius="14" Background="#FFFFFFFF" BorderBrush="#1F000000" BorderThickness="1" Height="38">
+          <Border Grid.Column="0" CornerRadius="14" Background="{DynamicResource InputBg}" BorderBrush="{DynamicResource InputBorder}" BorderThickness="1" MinHeight="38" MaxHeight="120">
             <Grid>
-              <TextBlock x:Name="Placeholder" Text="添加待办…" Foreground="#FFAEAEB2" FontSize="14" Margin="12,0,0,0"
+              <TextBlock x:Name="Placeholder" Text="添加待办…（Shift+Enter 换行）" Foreground="{DynamicResource HintFg}" FontSize="14" Margin="12,0,0,0"
                          VerticalAlignment="Center" IsHitTestVisible="False"/>
-              <TextBox x:Name="Input" Background="Transparent" BorderThickness="0" Foreground="#FF1C1C1E" CaretBrush="#FF0A84FF"
-                       FontSize="14" Margin="12,0,12,0" VerticalContentAlignment="Center" MaxLength="120"/>
+              <TextBox x:Name="Input" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource InkFg}" CaretBrush="{DynamicResource AccentBrush}"
+                       FontSize="14" Margin="12,6,12,6" VerticalContentAlignment="Center" MaxLength="1000"
+                       AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
             </Grid>
           </Border>
-          <Button x:Name="AddBtn" Grid.Column="1" Content="添加" Style="{StaticResource AccentButton}" Width="64" Height="38" Margin="8,0,0,0" FontSize="14"/>
+          <Button x:Name="AddBtn" Grid.Column="1" Content="添加" Style="{StaticResource AccentButton}" Width="64" Height="38" VerticalAlignment="Top" Margin="8,0,0,0" FontSize="14"/>
         </Grid>
 
         <Grid x:Name="ItemsRow" Grid.Row="3" Margin="0,10,0,0">
           <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
             <ItemsControl x:Name="Items" ItemTemplate="{StaticResource TodoTemplate}"/>
           </ScrollViewer>
-          <TextBlock x:Name="EmptyHint" Text="还没有待办" Foreground="#FF8E8E93" FontSize="14"
+          <TextBlock x:Name="EmptyHint" Text="还没有待办" Foreground="{DynamicResource MutedFg}" FontSize="14"
                      HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
         </Grid>
 
         <Grid x:Name="FooterRow" Grid.Row="4" Margin="0,8,0,0">
           <Button x:Name="QuitBtn" Content="退出" Style="{StaticResource GhostButton}" HorizontalAlignment="Left"
-                  Height="28" Padding="10,0" FontSize="12" Foreground="#FF8E8E93"/>
+                  Height="28" Padding="10,0" FontSize="12" Foreground="{DynamicResource MutedFg}"/>
           <Button x:Name="ClearBtn" Content="清除已完成" Style="{StaticResource GhostButton}" HorizontalAlignment="Right"
-                  Height="28" Padding="10,0" FontSize="12" Foreground="#FF0A84FF" Visibility="Collapsed"/>
+                  Height="28" Padding="10,0" Margin="0,0,20,0" FontSize="12" Foreground="{DynamicResource AccentBrush}" Visibility="Collapsed"/>
         </Grid>
 
         <Grid x:Name="CanvasHost" Grid.Row="2" Grid.RowSpan="3" Margin="0,8,0,0" Visibility="Collapsed" AllowDrop="True" Background="Transparent">
-          <Border CornerRadius="14" Background="#E8FFFFFF" BorderBrush="#1A000000" BorderThickness="1" ClipToBounds="True">
+          <Border CornerRadius="14" Background="{DynamicResource CanvasBg}" BorderBrush="{DynamicResource CanvasBorder}" BorderThickness="1" ClipToBounds="True">
             <Grid x:Name="CanvasViewport" Focusable="True" Background="Transparent" ClipToBounds="True">
               <Canvas x:Name="CanvasBoard" Background="Transparent">
                 <Canvas.RenderTransform>
@@ -685,21 +824,27 @@ $xaml = @'
                   </TransformGroup>
                 </Canvas.RenderTransform>
               </Canvas>
-              <TextBlock x:Name="CanvasHint" Text="Ctrl+V 粘贴截图 / 拖入图片文件&#x0a;滚轮缩放单图 · 空白处拖动平移&#x0a;双击预览 · Ctrl+0 显示全部" TextAlignment="Center" FontSize="12" Foreground="#FFAEAEB2" LineHeight="20" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+              <TextBlock x:Name="CanvasHint" Text="Ctrl+V 粘贴截图 / 拖入图片文件&#x0a;滚轮缩放单图 · 空白处拖动平移&#x0a;双击预览 · Ctrl+0 显示全部" TextAlignment="Center" FontSize="12" Foreground="{DynamicResource HintFg}" LineHeight="20" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
             </Grid>
           </Border>
           <Button x:Name="UndoBtn" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8" Visibility="Collapsed" Content="↶  撤销删除   Ctrl+Z" Background="#FF1565C0" Foreground="White" BorderThickness="0" Padding="10,5" FontSize="12" Cursor="Hand"/>
         </Grid>
 
-        <Grid x:Name="Picker" Grid.Row="0" Grid.RowSpan="5" Visibility="Collapsed" Background="#B3FFFFFF">
-          <Border Width="268" VerticalAlignment="Center" HorizontalAlignment="Center" CornerRadius="18" Background="#FFFFFFFF"
-                  BorderBrush="#1A000000" BorderThickness="1" Padding="16">
+        <Border x:Name="ResizeGrip" Grid.Row="0" Grid.RowSpan="5" Width="20" Height="20" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-4,-4"
+                Background="Transparent" Cursor="SizeNWSE" ToolTip="拖动调整面板大小" Visibility="Collapsed">
+          <Path Data="M 14,6 L 6,14 M 17,11 L 11,17" Stroke="{DynamicResource GripDot}" StrokeThickness="1.8"
+                StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+        </Border>
+
+        <Grid x:Name="Picker" Grid.Row="0" Grid.RowSpan="5" Visibility="Collapsed" Background="{DynamicResource OverlayBg}">
+          <Border Width="268" VerticalAlignment="Center" HorizontalAlignment="Center" CornerRadius="18" Background="{DynamicResource PopupBg}"
+                  BorderBrush="{DynamicResource PopupBorder}" BorderThickness="1" Padding="16">
             <Border.Effect>
               <DropShadowEffect BlurRadius="18" ShadowDepth="3" Direction="270" Opacity="0.2" Color="#FF1C1C1E"/>
             </Border.Effect>
             <StackPanel>
-              <TextBlock Text="截止日期" FontSize="15" FontWeight="SemiBold" Foreground="#FF1C1C1E"/>
-              <TextBlock x:Name="PickerItem" FontSize="12" Foreground="#FF8E8E93" Margin="0,3,0,12" TextTrimming="CharacterEllipsis"/>
+              <TextBlock Text="截止日期" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource InkFg}"/>
+              <TextBlock x:Name="PickerItem" FontSize="12" Foreground="{DynamicResource MutedFg}" Margin="0,3,0,12" TextTrimming="CharacterEllipsis"/>
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
@@ -719,18 +864,79 @@ $xaml = @'
                   <ColumnDefinition Width="*"/>
                   <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Border Grid.Column="0" CornerRadius="10" Background="#FFF2F2F7" BorderBrush="#1F000000" BorderThickness="1" Height="34">
+                <Border Grid.Column="0" CornerRadius="10" Background="{DynamicResource SoftBg}" BorderBrush="{DynamicResource SoftBorder}" BorderThickness="1" Height="34">
                   <Grid>
-                    <TextBlock x:Name="DuePlaceholder" Text="2026-12-25" Foreground="#FFAEAEB2" FontSize="13" Margin="10,0,0,0"
+                    <TextBlock x:Name="DuePlaceholder" Text="2026-12-25" Foreground="{DynamicResource HintFg}" FontSize="13" Margin="10,0,0,0"
                                VerticalAlignment="Center" IsHitTestVisible="False"/>
-                    <TextBox x:Name="DueInput" Background="Transparent" BorderThickness="0" Foreground="#FF1C1C1E" CaretBrush="#FF0A84FF"
+                    <TextBox x:Name="DueInput" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource InkFg}" CaretBrush="{DynamicResource AccentBrush}"
                              FontSize="13" Margin="10,0,10,0" VerticalContentAlignment="Center"/>
                   </Grid>
                 </Border>
                 <Button x:Name="DueApply" Grid.Column="1" Content="确定" Style="{StaticResource AccentButton}" Width="56" Height="34" Margin="8,0,0,0" FontSize="13"/>
               </Grid>
               <TextBlock x:Name="PickerHint" Text="日期格式：2026-12-25" FontSize="11" Foreground="#FFFF3B30" Margin="0,6,0,0" Visibility="Collapsed"/>
-              <Button x:Name="DueCancel" Content="取消" Style="{StaticResource GhostButton}" Height="28" Margin="0,8,0,0" FontSize="12" Foreground="#FF8E8E93"/>
+              <Button x:Name="DueCancel" Content="取消" Style="{StaticResource GhostButton}" Height="28" Margin="0,8,0,0" FontSize="12" Foreground="{DynamicResource MutedFg}"/>
+            </StackPanel>
+          </Border>
+        </Grid>
+
+        <Grid x:Name="NoteEditor" Grid.Row="0" Grid.RowSpan="5" Visibility="Collapsed" Background="{DynamicResource OverlayBg}">
+          <Border Width="288" VerticalAlignment="Center" HorizontalAlignment="Center" CornerRadius="18" Background="{DynamicResource PopupBg}"
+                  BorderBrush="{DynamicResource PopupBorder}" BorderThickness="1" Padding="16">
+            <Border.Effect>
+              <DropShadowEffect BlurRadius="18" ShadowDepth="3" Direction="270" Opacity="0.2" Color="#FF1C1C1E"/>
+            </Border.Effect>
+            <StackPanel>
+              <TextBlock Text="标注" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource InkFg}"/>
+              <TextBlock x:Name="NoteItem" FontSize="12" Foreground="{DynamicResource MutedFg}" Margin="0,3,0,10" TextTrimming="CharacterEllipsis"/>
+              <Border CornerRadius="10" Background="{DynamicResource InputBg}" BorderBrush="{DynamicResource InputBorder}" BorderThickness="1">
+                <Grid>
+                  <TextBlock x:Name="NotePlaceholder" Text="写点备注、说明或补充…" Foreground="{DynamicResource HintFg}" FontSize="13" Margin="10,7,10,0"
+                             VerticalAlignment="Top" IsHitTestVisible="False"/>
+                  <TextBox x:Name="NoteInput" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource InkFg}" CaretBrush="{DynamicResource AccentBrush}"
+                           FontSize="13" Margin="9,6,9,6" MaxLength="2000" AcceptsReturn="True" TextWrapping="Wrap"
+                           VerticalScrollBarVisibility="Auto" MinHeight="86" MaxHeight="180"/>
+                </Grid>
+              </Border>
+              <TextBlock Text="支持多行，留空保存可清除标注" FontSize="11" Foreground="{DynamicResource HintFg}" Margin="0,6,0,0"/>
+              <Grid Margin="0,10,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="NoteCancel" Grid.Column="0" Content="取消" Style="{StaticResource SoftButton}" Height="34" Margin="0,0,4,0"/>
+                <Button x:Name="NoteSave" Grid.Column="1" Content="保存" Style="{StaticResource AccentButton}" Height="34" Margin="4,0,0,0" FontSize="13"/>
+              </Grid>
+            </StackPanel>
+          </Border>
+        </Grid>
+
+        <Grid x:Name="SubPicker" Grid.Row="0" Grid.RowSpan="5" Visibility="Collapsed" Background="{DynamicResource OverlayBg}">
+          <Border Width="288" VerticalAlignment="Center" HorizontalAlignment="Center" CornerRadius="18" Background="{DynamicResource PopupBg}"
+                  BorderBrush="{DynamicResource PopupBorder}" BorderThickness="1" Padding="16">
+            <Border.Effect>
+              <DropShadowEffect BlurRadius="18" ShadowDepth="3" Direction="270" Opacity="0.2" Color="#FF1C1C1E"/>
+            </Border.Effect>
+            <StackPanel>
+              <TextBlock Text="添加小条目" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource InkFg}"/>
+              <TextBlock x:Name="SubParent" FontSize="12" Foreground="{DynamicResource MutedFg}" Margin="0,3,0,4" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="SubHint" Text="回车添加并继续输入，Esc 完成" FontSize="11" Foreground="{DynamicResource HintFg}" Margin="0,0,0,8"/>
+              <Border CornerRadius="10" Background="{DynamicResource InputBg}" BorderBrush="{DynamicResource InputBorder}" BorderThickness="1" Height="36">
+                <Grid>
+                  <TextBlock x:Name="SubPlaceholder" Text="小条目内容…" Foreground="{DynamicResource HintFg}" FontSize="13" Margin="10,0,0,0"
+                             VerticalAlignment="Center" IsHitTestVisible="False"/>
+                  <TextBox x:Name="SubInput" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource InkFg}" CaretBrush="{DynamicResource AccentBrush}"
+                           FontSize="13" Margin="10,0,10,0" VerticalContentAlignment="Center" MaxLength="200"/>
+                </Grid>
+              </Border>
+              <Grid Margin="0,10,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="SubCancel" Grid.Column="0" Content="完成" Style="{StaticResource SoftButton}" Height="34" Margin="0,0,4,0"/>
+                <Button x:Name="SubAdd" Grid.Column="1" Content="添加" Style="{StaticResource AccentButton}" Height="34" Margin="4,0,0,0" FontSize="13"/>
+              </Grid>
             </StackPanel>
           </Border>
         </Grid>
@@ -787,6 +993,19 @@ $canvasTranslate = $win.FindName('CanvasTranslate')
 $canvasHint = $win.FindName('CanvasHint')
 $imageViewer = $win.FindName('ImageViewer')
 $viewerImage = $win.FindName('ViewerImage')
+$noteEditor = $win.FindName('NoteEditor')
+$noteItemLabel = $win.FindName('NoteItem')
+$noteInput = $win.FindName('NoteInput')
+$notePlaceholder = $win.FindName('NotePlaceholder')
+$noteCancel = $win.FindName('NoteCancel')
+$noteSave = $win.FindName('NoteSave')
+$subPicker = $win.FindName('SubPicker')
+$subParent = $win.FindName('SubParent')
+$subHint = $win.FindName('SubHint')
+$subInput = $win.FindName('SubInput')
+$subPlaceholder = $win.FindName('SubPlaceholder')
+$subCancel = $win.FindName('SubCancel')
+$subAdd = $win.FindName('SubAdd')
 
 $items.ItemsSource = $todos
 
@@ -797,11 +1016,98 @@ $script:radius = $BALL_R
 $script:dragItem = $null
 $script:dragIndex = -1
 $script:pickItem = $null
+$script:noteItem = $null
+$script:subItem = $null
+$script:subCount = 0
 $script:view = 'todo'
 $script:cards = New-Object System.Collections.ArrayList
 $script:zoom = 1.0
 $script:canvasDrag = $null
 $script:canvasPan = $null
+
+function ConvertTo-Brush {
+  param([string]$Hex)
+  return ([System.Windows.Media.BrushConverter]::new()).ConvertFromString($Hex)
+}
+
+$script:palettes = @{
+  glass = @{
+    ShellBg0 = '#D0FFFFFF'; ShellBg1 = '#B4FFFFFF'
+    ShellBorder0 = '#FFFFFFFF'; ShellBorder1 = '#33000000'
+    ShadowColor = '#FF1C1C1E'; ShadowOpacity = 0.26; ShadowBlur = 22.0; ShadowDepth = 4.0
+    InkFg = '#FF1C1C1E'; MutedFg = '#FF8E8E93'; HintFg = '#FFAEAEB2'
+    AccentBrush = '#FF0A84FF'; AccentHover = '#FF3A9BFF'; AccentPressed = '#FF0070D8'
+    BallRing = '#1F000000'; ChipBg = '#0D000000'
+    GhostFg = '#FF3A3A3C'; GhostHover = '#14000000'; GhostPressed = '#24000000'
+    TabTrackBg = '#14000000'; TabActiveBg = '#FFFFFFFF'
+    InputBg = '#FFFFFFFF'; InputBorder = '#1F000000'
+    RowBg = '#F2FFFFFF'; RowBorder = '#1A000000'; RowBgHover = '#F5FFFFFF'
+    RingBg = '#FFFFFFFF'; RingBorder = '#FFC7C7CC'
+    GripDot = '#FFB8B8BD'
+    CanvasBg = '#E8FFFFFF'; CanvasBorder = '#1A000000'
+    OverlayBg = '#B3FFFFFF'; PopupBg = '#FFFFFFFF'; PopupBorder = '#1A000000'
+    SoftBg = '#FFF2F2F7'; SoftHover = '#FFE5E5EA'; SoftBorder = '#14000000'
+  }
+  qoder = @{
+    ShellBg0 = '#FFFFFFFF'; ShellBg1 = '#FFF7F8FA'
+    ShellBorder0 = '#FFE8EAED'; ShellBorder1 = '#FFDFE2E6'
+    ShadowColor = '#FF1A1C1F'; ShadowOpacity = 0.20; ShadowBlur = 26.0; ShadowDepth = 5.0
+    InkFg = '#FF1A1C1F'; MutedFg = '#FF6E7278'; HintFg = '#FF9AA0A6'
+    AccentBrush = '#FFC96442'; AccentHover = '#FFD67550'; AccentPressed = '#FFB4573A'
+    BallRing = '#FFD8DBDF'; ChipBg = '#FFF0F1F3'
+    GhostFg = '#FF3C4046'; GhostHover = '#FFEDEEF1'; GhostPressed = '#FFE1E3E7'
+    TabTrackBg = '#FFEDEEF1'; TabActiveBg = '#FFFFFFFF'
+    InputBg = '#FFF7F8F9'; InputBorder = '#FFE3E5E8'
+    RowBg = '#FFFFFFFF'; RowBorder = '#FFE6E8EB'; RowBgHover = '#FFF7F8FA'
+    RingBg = '#FFFFFFFF'; RingBorder = '#FFC9CDD2'
+    GripDot = '#FFB6BBC1'
+    CanvasBg = '#FFF7F8FA'; CanvasBorder = '#FFE3E5E8'
+    OverlayBg = '#B8FFFFFF'; PopupBg = '#FFFFFFFF'; PopupBorder = '#FFE3E5E8'
+    SoftBg = '#FFF2F3F5'; SoftHover = '#FFE9EBEE'; SoftBorder = '#FFE3E5E8'
+  }
+}
+$script:palette = $script:palettes.glass
+
+function Apply-Theme {
+  $name = if ($script:theme -eq 'qoder') { 'qoder' } else { 'glass' }
+  $script:theme = $name
+  $p = $script:palettes[$name]
+  $script:palette = $p
+  foreach ($k in @('InkFg', 'MutedFg', 'HintFg', 'AccentBrush', 'AccentHover', 'AccentPressed', 'BallRing', 'ChipBg', 'GhostFg', 'GhostHover', 'GhostPressed', 'TabTrackBg', 'TabActiveBg', 'InputBg', 'InputBorder', 'RowBg', 'RowBorder', 'RowBgHover', 'RingBg', 'RingBorder', 'GripDot', 'CanvasBg', 'CanvasBorder', 'OverlayBg', 'PopupBg', 'PopupBorder', 'SoftBg', 'SoftHover', 'SoftBorder')) {
+    $win.Resources[$k] = ConvertTo-Brush $p[$k]
+  }
+  $bg = New-Object System.Windows.Media.LinearGradientBrush
+  $bg.StartPoint = [System.Windows.Point]::new(0, 0)
+  $bg.EndPoint = [System.Windows.Point]::new(0, 1)
+  $g1 = New-Object System.Windows.Media.GradientStop
+  $g1.Color = [System.Windows.Media.ColorConverter]::ConvertFromString($p.ShellBg0)
+  $g1.Offset = 0
+  $bg.GradientStops.Add($g1)
+  $g2 = New-Object System.Windows.Media.GradientStop
+  $g2.Color = [System.Windows.Media.ColorConverter]::ConvertFromString($p.ShellBg1)
+  $g2.Offset = 1
+  $bg.GradientStops.Add($g2)
+  $shell.Background = $bg
+  $br = New-Object System.Windows.Media.LinearGradientBrush
+  $br.StartPoint = [System.Windows.Point]::new(0, 0)
+  $br.EndPoint = [System.Windows.Point]::new(0, 1)
+  $b1 = New-Object System.Windows.Media.GradientStop
+  $b1.Color = [System.Windows.Media.ColorConverter]::ConvertFromString($p.ShellBorder0)
+  $b1.Offset = 0
+  $br.GradientStops.Add($b1)
+  $b2 = New-Object System.Windows.Media.GradientStop
+  $b2.Color = [System.Windows.Media.ColorConverter]::ConvertFromString($p.ShellBorder1)
+  $b2.Offset = 1
+  $br.GradientStops.Add($b2)
+  $shell.BorderBrush = $br
+  $fx = New-Object System.Windows.Media.Effects.DropShadowEffect
+  $fx.BlurRadius = $p.ShadowBlur
+  $fx.ShadowDepth = $p.ShadowDepth
+  $fx.Direction = 270
+  $fx.Opacity = $p.ShadowOpacity
+  $fx.Color = [System.Windows.Media.ColorConverter]::ConvertFromString($p.ShadowColor)
+  $shell.Effect = $fx
+}
 
 $script:timer = New-Object System.Windows.Threading.DispatcherTimer
 $script:timer.Interval = [TimeSpan]::FromMilliseconds(16)
@@ -845,9 +1151,12 @@ function Set-Expanded {
     $r = $PANEL_R
     $ball.Visibility = [System.Windows.Visibility]::Collapsed
     $panel.Visibility = [System.Windows.Visibility]::Visible
+    $resizeGrip.Visibility = [System.Windows.Visibility]::Visible
   } else {
     Clamp-Ball
     Hide-Picker
+    Hide-NoteEditor
+    Hide-SubPicker
     Close-ImageViewer
     if ($items.IsMouseCaptured) { $items.ReleaseMouseCapture() }
     $script:dragItem = $null
@@ -868,6 +1177,7 @@ function Set-Expanded {
     $r = $BALL_R
     $panel.Visibility = [System.Windows.Visibility]::Collapsed
     $ball.Visibility = [System.Windows.Visibility]::Visible
+    $resizeGrip.Visibility = [System.Windows.Visibility]::Collapsed
   }
 
   $script:anim = @{
@@ -900,13 +1210,13 @@ function Update-Summary {
 
   if ($todos.Count -eq 0) {
     $badge.Text = '0'
-    $badge.Foreground = '#FF8E8E93'
+    $badge.Foreground = ConvertTo-Brush $script:palette.MutedFg
   } elseif ($left -eq 0) {
     $badge.Text = [char]0x2713
-    $badge.Foreground = '#FF0A84FF'
+    $badge.Foreground = ConvertTo-Brush $script:palette.AccentBrush
   } else {
     $badge.Text = [string]$left
-    $badge.Foreground = '#FF1C1C1E'
+    $badge.Foreground = ConvertTo-Brush $script:palette.InkFg
   }
 
   $progress = if ($todos.Count -gt 0) { $done / $todos.Count } else { 0 }
@@ -919,6 +1229,7 @@ function Update-Summary {
 
 function Add-FromInput {
   $text = $inputBox.Text.Trim()
+  $text = ($text -replace "`r`n", "`n") -replace "`r", "`n"
   if (-not $text) { return }
   $inputBox.Text = ''
   $todos.Add((New-TodoItem -Text $text))
@@ -1395,6 +1706,8 @@ function Switch-View {
   if ($Name -ne 'canvas') { $Name = 'todo' }
   $script:view = $Name
   $isCanvas = ($Name -eq 'canvas')
+  Hide-NoteEditor
+  Hide-SubPicker
   $vis = if ($isCanvas) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
   $inputRow.Visibility = $vis
   $itemsRow.Visibility = $vis
@@ -1404,9 +1717,9 @@ function Switch-View {
     Hide-Picker
     Close-ImageViewer
   }
-  $activeBg = New-Object System.Windows.Media.SolidColorBrush -ArgumentList ([System.Windows.Media.Color]::FromRgb(0xFF, 0xFF, 0xFF))
-  $activeFg = New-Object System.Windows.Media.SolidColorBrush -ArgumentList ([System.Windows.Media.Color]::FromRgb(0x0A, 0x84, 0xFF))
-  $idleFg = New-Object System.Windows.Media.SolidColorBrush -ArgumentList ([System.Windows.Media.Color]::FromRgb(0x8E, 0x8E, 0x93))
+  $activeBg = ConvertTo-Brush $script:palette.TabActiveBg
+  $activeFg = ConvertTo-Brush $script:palette.AccentBrush
+  $idleFg = ConvertTo-Brush $script:palette.MutedFg
   $trans = [System.Windows.Media.Brushes]::Transparent
   if ($isCanvas) {
     $tabCanvas.Background = $activeBg
@@ -1486,6 +1799,8 @@ function Import-Pictures {
   finally { $script:dropPoint = $null }
   if ($script:cards.Count -le $before) { return $false }
   Hide-Picker
+  Hide-NoteEditor
+  Hide-SubPicker
   Close-ImageViewer
   if (-not $script:isExpanded) { Set-Expanded -Open $true }
   Switch-View 'canvas'
@@ -1590,7 +1905,7 @@ function Hide-Picker {
 function Open-Picker {
   param([TodoItem]$Todo)
   $script:pickItem = $Todo
-  $pickerItem.Text = $Todo.Text
+  $pickerItem.Text = ($Todo.Text -replace "`r?`n", ' ')
   $dueInput.Text = ''
   $pickerHint.Visibility = [System.Windows.Visibility]::Collapsed
   $picker.Visibility = [System.Windows.Visibility]::Visible
@@ -1613,6 +1928,66 @@ function Apply-DueInput {
   [DateTime]$d = [DateTime]::MinValue
   if (-not [DateTime]::TryParse($text, [ref]$d)) { $pickerHint.Visibility = [System.Windows.Visibility]::Visible; return }
   Set-Due $d.ToString('yyyy-MM-dd')
+}
+
+function Hide-NoteEditor {
+  $noteEditor.Visibility = [System.Windows.Visibility]::Collapsed
+  $script:noteItem = $null
+}
+
+function Open-NoteEditor {
+  param([TodoItem]$Todo)
+  $script:noteItem = $Todo
+  $noteItemLabel.Text = ($Todo.Text -replace "`r?`n", ' ')
+  $noteInput.Text = $Todo.Note
+  $noteEditor.Visibility = [System.Windows.Visibility]::Visible
+  [void]$noteInput.Focus()
+  $noteInput.CaretIndex = $noteInput.Text.Length
+}
+
+function Save-NoteEditor {
+  if (-not $script:noteItem) { Hide-NoteEditor; return }
+  $text = ($noteInput.Text -replace "`r`n", "`n") -replace "`r", "`n"
+  $script:noteItem.Note = $text.Trim()
+  Save-Todos
+  Hide-NoteEditor
+  if ($script:isExpanded -and $script:view -eq 'todo') { [void]$inputBox.Focus() }
+}
+
+function Update-SubHint {
+  if ($script:subCount -gt 0) {
+    $subHint.Text = "已添加 $($script:subCount) 条，回车继续添加，Esc 完成"
+  } else {
+    $subHint.Text = '回车添加并继续输入，Esc 完成'
+  }
+}
+
+function Hide-SubPicker {
+  $subPicker.Visibility = [System.Windows.Visibility]::Collapsed
+  $script:subItem = $null
+  $script:subCount = 0
+}
+
+function Open-SubPicker {
+  param([TodoItem]$Todo)
+  $script:subItem = $Todo
+  $script:subCount = 0
+  $subParent.Text = ($Todo.Text -replace "`r?`n", ' ')
+  $subInput.Text = ''
+  Update-SubHint
+  $subPicker.Visibility = [System.Windows.Visibility]::Visible
+  [void]$subInput.Focus()
+}
+
+function Add-SubFromInput {
+  if (-not $script:subItem) { return }
+  $text = ($subInput.Text.Trim() -replace "\s+", ' ')
+  if (-not $text) { return }
+  $script:subItem.Children.Add((New-TodoItem -Text $text))
+  $subInput.Text = ''
+  $script:subCount++
+  Update-SubHint
+  Save-Todos
 }
 
 function Update-DragVisual {
@@ -1665,7 +2040,10 @@ $shell.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [
   $n = $src
   while ($n -and $n -ne $shell) {
     if ($n -is [System.Windows.Controls.Primitives.ButtonBase] -or $n -is [System.Windows.Controls.TextBox]) { return }
-    if ($n -is [System.Windows.FrameworkElement] -and ($n.Name -eq 'Grip' -or $n.Name -eq 'PriorityChip' -or $n.Name -eq 'DateChip' -or $n.Name -eq 'Picker' -or $n.Name -eq 'CanvasHost' -or $n.Name -eq 'ImageViewer')) { return }
+    if ($n -is [System.Windows.FrameworkElement]) {
+      $nm = $n.Name
+      if ($nm -eq 'Grip' -or $nm -eq 'PriorityChip' -or $nm -eq 'DateChip' -or $nm -eq 'NoteChip' -or $nm -eq 'SubChip' -or $nm -eq 'SubRow' -or $nm -eq 'SubDelete' -or $nm -eq 'Picker' -or $nm -eq 'NoteEditor' -or $nm -eq 'SubPicker' -or $nm -eq 'CanvasHost' -or $nm -eq 'ImageViewer' -or $nm -eq 'ResizeGrip') { return }
+    }
     if ($n -isnot [System.Windows.Media.Visual]) { return }
     $n = [System.Windows.Media.VisualTreeHelper]::GetParent($n)
   }
@@ -1677,7 +2055,75 @@ $collapseBtn.Add_Click({ Set-Expanded -Open $false })
 $sizeBtn = $win.FindName('SizeBtn')
 $stayBtn = $win.FindName('StayBtn')
 $undoBtn = $win.FindName('UndoBtn')
+$themeBtn = $win.FindName('ThemeBtn')
+$resizeGrip = $win.FindName('ResizeGrip')
 $sizeBtn.Add_Click({ Toggle-PanelSize })
+$themeBtn.Add_Click({
+  $script:theme = if ($script:theme -eq 'qoder') { 'glass' } else { 'qoder' }
+  Apply-Theme
+  $themeBtn.ToolTip = if ($script:theme -eq 'qoder') { '切换主题：当前 Qoder 浅色，点击换毛玻璃' } else { '切换主题：当前毛玻璃，点击换 Qoder 浅色' }
+  Switch-View $script:view
+  Sync-PanelButtons
+  Save-Settings
+})
+
+function Set-PanelSizeLive {
+  param([double]$W, [double]$H)
+  $area = Get-WorkArea
+  $maxW = [Math]::Min(1600.0, $area.Right - $win.Left - 8.0 - 2 * $PAD)
+  $maxH = [Math]::Min(1200.0, $area.Bottom - $win.Top - 8.0 - 2 * $PAD)
+  if ($maxW -lt $MIN_PANEL_W) { $maxW = [double]$MIN_PANEL_W }
+  if ($maxH -lt $MIN_PANEL_H) { $maxH = [double]$MIN_PANEL_H }
+  $w = [Math]::Max([double]$MIN_PANEL_W, [Math]::Min($W, $maxW))
+  $h = [Math]::Max([double]$MIN_PANEL_H, [Math]::Min($H, $maxH))
+  $script:PANEL_W = [Math]::Round($w)
+  $script:PANEL_H = [Math]::Round($h)
+  Update-PanelScale
+  $win.Width = $script:PANEL_W + 2 * $PAD
+  $win.Height = $script:PANEL_H + 2 * $PAD
+}
+
+function Complete-PanelResize {
+  $r = $script:panelResize
+  if (-not $r) { return $false }
+  $script:panelResize = $null
+  if (-not $r.Moved) { return $false }
+  $script:panelW = [double]$script:PANEL_W
+  $script:panelH = [double]$script:PANEL_H
+  $script:largePanel = ($script:panelW -gt $DEFAULT_PANEL_W + 10 -or $script:panelH -gt $DEFAULT_PANEL_H + 10)
+  Sync-PanelButtons
+  Save-Settings
+  return $true
+}
+
+$resizeGrip.Add_MouseLeftButtonDown({
+  param($s, $e)
+  if ($script:anim -or $script:panelResize) { return }
+  $p = $e.GetPosition($win)
+  $script:panelResize = @{ SX = $p.X; SY = $p.Y; W0 = [double]$script:PANEL_W; H0 = [double]$script:PANEL_H; Moved = $false }
+  [void]$s.CaptureMouse()
+  $e.Handled = $true
+})
+$resizeGrip.Add_MouseMove({
+  param($s, $e)
+  $r = $script:panelResize
+  if (-not $r) { return }
+  $p = $e.GetPosition($win)
+  $dx = $p.X - $r.SX
+  $dy = $p.Y - $r.SY
+  if (-not $r.Moved -and [Math]::Abs($dx) -lt 2 -and [Math]::Abs($dy) -lt 2) { return }
+  $r.Moved = $true
+  Set-PanelSizeLive ($r.W0 + $dx) ($r.H0 + $dy)
+})
+$finishResize = {
+  param($s, $e)
+  if (-not $script:panelResize) { return }
+  if ($s.IsMouseCaptured) { $s.ReleaseMouseCapture() }
+  [void](Complete-PanelResize)
+  $e.Handled = $true
+}
+$resizeGrip.Add_MouseLeftButtonUp($finishResize)
+$resizeGrip.Add_LostMouseCapture($finishResize)
 $stayBtn.Add_Click({
   $script:stayOpen = -not $script:stayOpen
   $script:foldTimer.Stop()
@@ -1708,9 +2154,17 @@ $win.Add_Deactivated({
 $win.Add_Closed({ $script:foldTimer.Stop(); $script:timer.Stop() })
 
 $addBtn.Add_Click({ Add-FromInput })
-$inputBox.Add_KeyDown({
-  if ($_.Key -eq [System.Windows.Input.Key]::Enter) { Add-FromInput }
-  elseif ($_.Key -eq [System.Windows.Input.Key]::Escape) { Set-Expanded -Open $false }
+$inputBox.Add_PreviewKeyDown({
+  param($s, $e)
+  if ($e.Key -eq [System.Windows.Input.Key]::Enter) {
+    $mods = [System.Windows.Input.Keyboard]::Modifiers
+    if (($mods -band [System.Windows.Input.ModifierKeys]::Shift) -ne 0) { return }
+    $e.Handled = $true
+    if (-not $e.IsRepeat) { Add-FromInput }
+  } elseif ($e.Key -eq [System.Windows.Input.Key]::Escape) {
+    $e.Handled = $true
+    Set-Expanded -Open $false
+  }
 })
 $inputBox.Add_TextChanged({
   $placeholder.Visibility = if ($inputBox.Text.Length -eq 0) { 'Visible' } else { 'Collapsed' }
@@ -1719,23 +2173,46 @@ $inputBox.Add_TextChanged({
 $items.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [System.Windows.RoutedEventHandler]{
   param($sender, $e)
   $src = $e.OriginalSource
-  if ($src -isnot [System.Windows.FrameworkElement]) { return }
-  if ($src.Name -ne 'Grip' -and $src.Name -ne 'PriorityChip' -and $src.Name -ne 'DateChip') { return }
-  $todo = $src.DataContext
+  if ($src -isnot [System.Windows.DependencyObject]) { return }
+  $el = $src
+  $hit = $null
+  while ($el -and $el -ne $items) {
+    if ($el -is [System.Windows.FrameworkElement]) {
+      $nm = $el.Name
+      if ($nm -eq 'Grip' -or $nm -eq 'PriorityChip' -or $nm -eq 'DateChip' -or $nm -eq 'NoteChip' -or $nm -eq 'SubChip' -or $nm -eq 'SubRow' -or $nm -eq 'SubDelete') { $hit = $el; break }
+    }
+    if ($el -isnot [System.Windows.Media.Visual]) { return }
+    $el = [System.Windows.Media.VisualTreeHelper]::GetParent($el)
+  }
+  if (-not $hit) { return }
+  $name = $hit.Name
+  $todo = $hit.DataContext
   if ($todo -isnot [TodoItem]) { return }
   $e.Handled = $true
 
-  if ($src.Name -eq 'Grip') {
+  if ($name -eq 'Grip') {
+    $idx = $todos.IndexOf($todo)
+    if ($idx -lt 0) { return }
     $script:dragItem = $todo
-    $script:dragIndex = $todos.IndexOf($todo)
+    $script:dragIndex = $idx
     $items.CaptureMouse()
     Update-DragVisual
-  } elseif ($src.Name -eq 'PriorityChip') {
+  } elseif ($name -eq 'PriorityChip') {
     $todo.Priority = if ($todo.Priority -eq 0) { 3 } elseif ($todo.Priority -eq 1) { 0 } else { $todo.Priority - 1 }
     Save-Todos
     Update-Summary
-  } else {
+  } elseif ($name -eq 'DateChip') {
     Open-Picker $todo
+  } elseif ($name -eq 'NoteChip') {
+    Open-NoteEditor $todo
+  } elseif ($name -eq 'SubChip') {
+    Open-SubPicker $todo
+  } elseif ($name -eq 'SubRow') {
+    Toggle-TodoState $todo
+  } elseif ($name -eq 'SubDelete') {
+    foreach ($t in $todos) {
+      if ($t.Children.Contains($todo)) { $t.Children.Remove($todo); Save-Todos; Update-Summary; break }
+    }
   }
 })
 
@@ -1853,7 +2330,9 @@ $win.Add_PreviewKeyDown({
   if ($key -eq [System.Windows.Input.Key]::V) {
     $mods = [System.Windows.Input.Keyboard]::Modifiers
     if (($mods -band [System.Windows.Input.ModifierKeys]::Control) -eq [System.Windows.Input.ModifierKeys]::Control) {
-      if (Add-ClipboardImages) { $e.Handled = $true }
+      if ($noteEditor.Visibility -ne [System.Windows.Visibility]::Visible -and $subPicker.Visibility -ne [System.Windows.Visibility]::Visible) {
+        if (Add-ClipboardImages) { $e.Handled = $true }
+      }
     }
     return
   }
@@ -1861,7 +2340,15 @@ $win.Add_PreviewKeyDown({
     if ($imageViewer.Visibility -eq [System.Windows.Visibility]::Visible) {
       Close-ImageViewer
       $e.Handled = $true
-    } elseif ($picker.IsVisible) {
+    } elseif ($noteEditor.Visibility -eq [System.Windows.Visibility]::Visible) {
+      Hide-NoteEditor
+      if ($script:isExpanded -and $script:view -eq 'todo') { [void]$inputBox.Focus() }
+      $e.Handled = $true
+    } elseif ($subPicker.Visibility -eq [System.Windows.Visibility]::Visible) {
+      Hide-SubPicker
+      if ($script:isExpanded -and $script:view -eq 'todo') { [void]$inputBox.Focus() }
+      $e.Handled = $true
+    } elseif ($picker.Visibility -eq [System.Windows.Visibility]::Visible) {
       Hide-Picker
       $e.Handled = $true
     } elseif ($script:isExpanded) {
@@ -1963,6 +2450,39 @@ $picker.Add_MouseLeftButtonDown({
   if ($_.OriginalSource -eq $picker) { Hide-Picker; $inputBox.Focus() }
 })
 
+$noteSave.Add_Click({ Save-NoteEditor })
+$noteCancel.Add_Click({
+  Hide-NoteEditor
+  if ($script:isExpanded -and $script:view -eq 'todo') { [void]$inputBox.Focus() }
+})
+$noteInput.Add_TextChanged({
+  $notePlaceholder.Visibility = if ($noteInput.Text.Length -eq 0) { 'Visible' } else { 'Collapsed' }
+})
+$noteEditor.Add_MouseLeftButtonDown({
+  if ($_.OriginalSource -eq $noteEditor) {
+    Hide-NoteEditor
+    if ($script:isExpanded -and $script:view -eq 'todo') { [void]$inputBox.Focus() }
+  }
+})
+
+$subAdd.Add_Click({ Add-SubFromInput })
+$subCancel.Add_Click({
+  Hide-SubPicker
+  if ($script:isExpanded -and $script:view -eq 'todo') { [void]$inputBox.Focus() }
+})
+$subInput.Add_KeyDown({
+  if ($_.Key -eq [System.Windows.Input.Key]::Enter) { $_.Handled = $true; Add-SubFromInput }
+})
+$subInput.Add_TextChanged({
+  $subPlaceholder.Visibility = if ($subInput.Text.Length -eq 0) { 'Visible' } else { 'Collapsed' }
+})
+$subPicker.Add_MouseLeftButtonDown({
+  if ($_.OriginalSource -eq $subPicker) {
+    Hide-SubPicker
+    if ($script:isExpanded -and $script:view -eq 'todo') { [void]$inputBox.Focus() }
+  }
+})
+
 $clearBtn.Add_Click({
   foreach ($t in @($todos | Where-Object { $_.Done })) { $todos.Remove($t) }
   Save-Todos
@@ -1973,6 +2493,7 @@ $quitBtn.Add_Click({ $win.Close() })
 
 Load-Todos
 Load-Settings
+Apply-Theme
 Sync-PanelButtons
 Load-Canvas
 $viewFile = Join-Path $dataDir 'canvas-view.json'
