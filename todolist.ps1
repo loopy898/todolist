@@ -18,6 +18,7 @@ public class TodoItem : INotifyPropertyChanged
     private string _due;
     private bool _pinned;
     private bool _memo;
+    private bool _editing;
     private string _note;
 
     public TodoItem()
@@ -102,6 +103,17 @@ public class TodoItem : INotifyPropertyChanged
 
     public string MemoLabel { get { return _memo ? "备忘" : "＋备忘"; } }
 
+    public bool IsEditing
+    {
+        get { return _editing; }
+        set
+        {
+            if (_editing == value) { return; }
+            _editing = value;
+            Raise("IsEditing");
+        }
+    }
+
     public int Priority
     {
         get { return _priority; }
@@ -112,9 +124,17 @@ public class TodoItem : INotifyPropertyChanged
             Raise("PriorityLabel");
             Raise("PriorityColor");
             Raise("PriorityBg");
+            Raise("HasPriority");
             Raise("HasMeta");
+            Raise("HasSubMeta");
         }
     }
+
+    public bool HasPriority { get { return _priority > 0; } }
+
+    public bool HasDue { get { return !string.IsNullOrEmpty(_due); } }
+
+    public bool HasSubMeta { get { return _priority > 0 || !string.IsNullOrEmpty(_due); } }
 
     public string Due
     {
@@ -126,7 +146,9 @@ public class TodoItem : INotifyPropertyChanged
             Raise("DueLabel");
             Raise("DueColor");
             Raise("DueBg");
+            Raise("HasDue");
             Raise("HasMeta");
+            Raise("HasSubMeta");
             Raise("IsOverdue");
         }
     }
@@ -352,7 +374,9 @@ function Load-Todos {
           if ($c.Due) { $cDue = [string]$c.Due }
           $cNote = ''
           if ($null -ne $c.Note) { $cNote = [string]$c.Note }
-          $item.Children.Add((New-TodoItem -Text $ct -Done $cDone -Crossed $cCrossed -Id ([string]$c.Id) -Priority $cPrio -Due $cDue -Note $cNote))
+          $cMemo = ($c.Memo -eq $true)
+          if ($cMemo) { $cDone = $false; $cCrossed = $false }
+          $item.Children.Add((New-TodoItem -Text $ct -Done $cDone -Crossed $cCrossed -Id ([string]$c.Id) -Priority $cPrio -Due $cDue -Note $cNote -Memo $cMemo))
         }
       }
       if ($item.Pinned) { $pinned.Add($item) } else { $normal.Add($item) }
@@ -366,7 +390,7 @@ function Save-Todos {
   try {
     if (-not (Test-Path -LiteralPath $dataDir)) { New-Item -ItemType Directory -Path $dataDir | Out-Null }
     $data = @($todos | ForEach-Object {
-      $kids = @($_.Children | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Crossed = $_.Crossed; Priority = $_.Priority; Due = $_.Due; Note = $_.Note } })
+      $kids = @($_.Children | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Crossed = $_.Crossed; Priority = $_.Priority; Due = $_.Due; Memo = $_.Memo; Note = $_.Note } })
       [pscustomobject]@{ Id = $_.Id; Text = $_.Text; Done = $_.Done; Crossed = $_.Crossed; Priority = $_.Priority; Due = $_.Due; Pinned = $_.Pinned; Memo = $_.Memo; Note = $_.Note; Children = $kids }
     })
     $json = ConvertTo-Json -InputObject $data -Depth 5
@@ -631,17 +655,16 @@ $xaml = @'
                   <TextBlock x:Name="MemoMark" Text="≡" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource MutedFg}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0" Visibility="Collapsed"/>
                 </Grid>
                 <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Top">
-                  <TextBlock x:Name="Text" Text="{TemplateBinding Content}" TextWrapping="Wrap" FontSize="14" Foreground="{DynamicResource InkFg}"/>
-                  <TextBox x:Name="MemoText" Text="{Binding Text, Mode=OneWay}" TextWrapping="Wrap" FontSize="14" Foreground="{DynamicResource InkFg}"
+                  <TextBlock x:Name="Text" Text="{TemplateBinding Content}" TextWrapping="Wrap" FontSize="14" Foreground="{DynamicResource InkFg}" Cursor="IBeam" ToolTip="点击文字直接编辑 · 选中文字后右键可改为待办 / 备忘"/>
+                  <TextBox x:Name="EditText" Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextWrapping="Wrap" FontSize="14" Foreground="{DynamicResource InkFg}"
                            SelectionBrush="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0" Padding="0" Margin="0"
-                           IsReadOnly="True" IsReadOnlyCaretVisible="False" IsInactiveSelectionHighlightEnabled="True"
                            AcceptsReturn="True" IsTabStop="False" VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled"
-                           Visibility="Collapsed" ToolTip="选中文字后点下方「转为待办」"/>
+                           ContextMenu="{x:Null}" Visibility="Collapsed"/>
                   <TextBlock x:Name="NoteText" Text="{Binding Note}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedFg}" Margin="0,4,0,0" Visibility="Collapsed"/>
                   <ItemsControl x:Name="SubList" ItemsSource="{Binding Children}" Margin="0,6,0,0" Focusable="False">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate>
-                        <Grid x:Name="SubRow" Background="Transparent" Cursor="Hand" Margin="0,1,0,1" ToolTip="点击切换状态 · 按住拖动可移出或放入其他待办">
+                        <Grid x:Name="SubRow" Background="Transparent" Cursor="Hand" Margin="0,1,0,1" ToolTip="点击圆圈切换状态 · 点击文字直接编辑 · 右键更多操作 · 按住拖动可移出或放入其他待办">
                           <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
@@ -653,13 +676,26 @@ $xaml = @'
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Opacity="0"/>
                             <Path x:Name="SubCross" Data="M 5,5 L 11,11 M 11,5 L 5,11" Stroke="White" StrokeThickness="1.8"
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round" Opacity="0"/>
+                            <TextBlock x:Name="SubMemoMark" Text="≡" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource MutedFg}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0" Visibility="Collapsed"/>
                           </Grid>
-                          <StackPanel Grid.Column="1" Margin="7,0,2,0" IsHitTestVisible="False">
-                            <TextBlock x:Name="SubText" Text="{Binding Text}" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource InkFg}"/>
+                          <StackPanel Grid.Column="1" Margin="7,0,2,0">
+                            <TextBlock x:Name="SubText" Text="{Binding Text}" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource InkFg}" Cursor="IBeam"/>
+                            <TextBox x:Name="SubEditText" Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource InkFg}"
+                                     SelectionBrush="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0" Padding="0" Margin="0"
+                                     AcceptsReturn="False" IsTabStop="False" VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled"
+                                     ContextMenu="{x:Null}" Visibility="Collapsed"/>
+                            <WrapPanel x:Name="SubMeta" Margin="0,2,0,0" Visibility="Collapsed">
+                              <Border x:Name="SubPriorityChip" CornerRadius="6" Padding="5,1" Margin="0,0,4,2" Background="{Binding PriorityBg}" Visibility="Collapsed" IsHitTestVisible="False">
+                                <TextBlock Text="重要" FontSize="10" Foreground="{Binding PriorityColor}"/>
+                              </Border>
+                              <Border x:Name="SubDueChip" CornerRadius="6" Padding="5,1" Margin="0,0,4,2" Background="{Binding DueBg}" Visibility="Collapsed" IsHitTestVisible="False">
+                                <TextBlock Text="{Binding DueLabel}" FontSize="10" Foreground="{Binding DueColor}"/>
+                              </Border>
+                            </WrapPanel>
                             <TextBlock x:Name="SubNote" Text="{Binding Note}" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource MutedFg}" Margin="0,2,0,0" Visibility="Collapsed"/>
                           </StackPanel>
                           <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
-                            <Border x:Name="SubNoteChip" CornerRadius="6" Padding="5,1" Margin="0,1,2,0" Background="{DynamicResource ChipBg}" Cursor="Hand" Opacity="0" VerticalAlignment="Top" ToolTip="给小条目加标注">
+                            <Border x:Name="SubNoteChip" CornerRadius="6" Padding="5,1" Margin="0,1,2,0" Background="{DynamicResource ChipBg}" Cursor="Hand" Opacity="0" VerticalAlignment="Top" ToolTip="给小条目加标注（标注…）">
                               <TextBlock Text="{Binding NoteLabel}" FontSize="10" Foreground="{DynamicResource MutedFg}" IsHitTestVisible="False"/>
                             </Border>
                             <Border x:Name="SubDelete" Width="20" Height="20" CornerRadius="10" Background="Transparent" VerticalAlignment="Top" Cursor="Hand" Opacity="0">
@@ -674,6 +710,24 @@ $xaml = @'
                           </Trigger>
                           <DataTrigger Binding="{Binding HasNote}" Value="True">
                             <Setter TargetName="SubNote" Property="Visibility" Value="Visible"/>
+                          </DataTrigger>
+                          <DataTrigger Binding="{Binding HasSubMeta}" Value="True">
+                            <Setter TargetName="SubMeta" Property="Visibility" Value="Visible"/>
+                          </DataTrigger>
+                          <DataTrigger Binding="{Binding HasPriority}" Value="True">
+                            <Setter TargetName="SubPriorityChip" Property="Visibility" Value="Visible"/>
+                          </DataTrigger>
+                          <DataTrigger Binding="{Binding HasDue}" Value="True">
+                            <Setter TargetName="SubDueChip" Property="Visibility" Value="Visible"/>
+                          </DataTrigger>
+                          <DataTrigger Binding="{Binding Memo}" Value="True">
+                            <Setter TargetName="SubRing" Property="Visibility" Value="Collapsed"/>
+                            <Setter TargetName="SubMemoMark" Property="Visibility" Value="Visible"/>
+                          </DataTrigger>
+                          <DataTrigger Binding="{Binding IsEditing}" Value="True">
+                            <Setter TargetName="SubText" Property="Visibility" Value="Collapsed"/>
+                            <Setter TargetName="SubEditText" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="SubRow" Property="Background" Value="{DynamicResource SoftBg}"/>
                           </DataTrigger>
                           <DataTrigger Binding="{Binding Done}" Value="True">
                             <Setter TargetName="SubRing" Property="Background" Value="{DynamicResource AccentBrush}"/>
@@ -693,12 +747,11 @@ $xaml = @'
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
                   <WrapPanel x:Name="Meta" Margin="0,5,0,0" Visibility="Collapsed">
-                    <Border x:Name="PriorityChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand"
-                            Background="{Binding PriorityBg}">
-                      <TextBlock Text="{Binding PriorityLabel}" FontSize="11" Foreground="{Binding PriorityColor}" IsHitTestVisible="False"/>
+                    <Border x:Name="PriorityChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Visibility="Collapsed" IsHitTestVisible="False" Background="{Binding PriorityBg}">
+                      <TextBlock Text="重要" FontSize="11" Foreground="{Binding PriorityColor}"/>
                     </Border>
-                    <Border x:Name="DateChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{Binding DueBg}">
-                      <TextBlock Text="{Binding DueLabel}" FontSize="11" Foreground="{Binding DueColor}" IsHitTestVisible="False"/>
+                    <Border x:Name="DateChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Visibility="Collapsed" IsHitTestVisible="False" Background="{Binding DueBg}">
+                      <TextBlock Text="{Binding DueLabel}" FontSize="11" Foreground="{Binding DueColor}"/>
                     </Border>
                     <Border x:Name="NoteChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource ChipBg}">
                       <TextBlock Text="{Binding NoteLabel}" FontSize="11" Foreground="{DynamicResource MutedFg}" IsHitTestVisible="False"/>
@@ -706,11 +759,11 @@ $xaml = @'
                     <Border x:Name="SubChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource ChipBg}">
                       <TextBlock Text="＋小条目" FontSize="11" Foreground="{DynamicResource MutedFg}" IsHitTestVisible="False"/>
                     </Border>
-                    <Border x:Name="MemoChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource ChipBg}" ToolTip="备忘不显示勾选圆圈，正文可选中文字转为待办">
+                    <Border x:Name="MemoChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource ChipBg}" ToolTip="切换整条为待办 / 备忘（右键也有）">
                       <TextBlock x:Name="MemoChipText" Text="{Binding MemoLabel}" FontSize="11" Foreground="{DynamicResource MutedFg}" IsHitTestVisible="False"/>
                     </Border>
-                    <Border x:Name="ConvertChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource SoftBg}" Visibility="Collapsed" ToolTip="把备忘里选中的文字变成一条新待办">
-                      <TextBlock Text="转为待办" FontSize="11" Foreground="{DynamicResource AccentBrush}" IsHitTestVisible="False"/>
+                    <Border x:Name="ConvertChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource SoftBg}" Visibility="Collapsed" ToolTip="点进文字选中一部分，再点这里或右键改为一条新待办">
+                      <TextBlock Text="改为待办" FontSize="11" Foreground="{DynamicResource AccentBrush}" IsHitTestVisible="False"/>
                     </Border>
                   </WrapPanel>
                 </StackPanel>
@@ -719,6 +772,12 @@ $xaml = @'
             <ControlTemplate.Triggers>
               <DataTrigger Binding="{Binding HasMeta}" Value="True">
                 <Setter TargetName="Meta" Property="Visibility" Value="Visible"/>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding HasPriority}" Value="True">
+                <Setter TargetName="PriorityChip" Property="Visibility" Value="Visible"/>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding HasDue}" Value="True">
+                <Setter TargetName="DateChip" Property="Visibility" Value="Visible"/>
               </DataTrigger>
               <DataTrigger Binding="{Binding HasNote}" Value="True">
                 <Setter TargetName="NoteText" Property="Visibility" Value="Visible"/>
@@ -729,11 +788,14 @@ $xaml = @'
               <DataTrigger Binding="{Binding Memo}" Value="True">
                 <Setter TargetName="Ring" Property="Visibility" Value="Collapsed"/>
                 <Setter TargetName="MemoMark" Property="Visibility" Value="Visible"/>
-                <Setter TargetName="Text" Property="Visibility" Value="Collapsed"/>
-                <Setter TargetName="MemoText" Property="Visibility" Value="Visible"/>
                 <Setter TargetName="ConvertChip" Property="Visibility" Value="Visible"/>
                 <Setter TargetName="MemoChipText" Property="Foreground" Value="{DynamicResource AccentBrush}"/>
                 <Setter TargetName="MemoChip" Property="Background" Value="{DynamicResource SoftBg}"/>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding IsEditing}" Value="True">
+                <Setter TargetName="Text" Property="Visibility" Value="Collapsed"/>
+                <Setter TargetName="EditText" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
               </DataTrigger>
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="Row" Property="Background" Value="{DynamicResource RowBgHover}"/>
@@ -760,7 +822,7 @@ $xaml = @'
 
     <DataTemplate x:Key="TodoTemplate">
       <Grid x:Name="RowGrid" Margin="0,0,0,8" Background="Transparent">
-        <CheckBox x:Name="Check" Style="{StaticResource BubbleCheck}" Content="{Binding Text}" ToolTip="点击切换状态 · 按住整条拖动排序，拖到另一条中间可放入其中"/>
+        <CheckBox x:Name="Check" Style="{StaticResource BubbleCheck}" Content="{Binding Text}" ToolTip="点击圆圈切换状态 · 点击文字直接编辑 · 右键更多操作 · 按住整条拖动排序，拖到另一条中间可放入其中"/>
         <Button x:Name="Pin" Content="&#xE718;" FontFamily="Segoe MDL2 Assets" FontSize="11" Style="{StaticResource GhostButton}"
                 Width="24" Height="24" Padding="0" Foreground="{Binding PinColor}" HorizontalAlignment="Right" VerticalAlignment="Top"
                 Margin="0,5,36,0" Opacity="0" ToolTip="置顶此条"/>
@@ -859,6 +921,7 @@ $xaml = @'
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
           <Border Grid.Column="0" CornerRadius="14" Background="{DynamicResource InputBg}" BorderBrush="{DynamicResource InputBorder}" BorderThickness="1" MinHeight="38" MaxHeight="120">
             <Grid>
@@ -869,7 +932,8 @@ $xaml = @'
                        AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
             </Grid>
           </Border>
-          <Button x:Name="AddBtn" Grid.Column="1" Content="添加" Style="{StaticResource AccentButton}" Width="64" Height="38" VerticalAlignment="Top" Margin="8,0,0,0" FontSize="14"/>
+          <Button x:Name="AddKindBtn" Grid.Column="1" Content="待办" Style="{StaticResource SoftButton}" Width="52" Height="38" VerticalAlignment="Top" Margin="8,0,0,0" FontSize="12" ToolTip="当前添加待办，点击切换为备忘"/>
+          <Button x:Name="AddBtn" Grid.Column="2" Content="添加" Style="{StaticResource AccentButton}" Width="64" Height="38" VerticalAlignment="Top" Margin="8,0,0,0" FontSize="14"/>
         </Grid>
 
         <Grid x:Name="ItemsRow" Grid.Row="3" Margin="0,10,0,0">
@@ -1058,6 +1122,7 @@ $collapseBtn = $win.FindName('CollapseBtn')
 $placeholder = $win.FindName('Placeholder')
 $inputBox = $win.FindName('Input')
 $addBtn = $win.FindName('AddBtn')
+$addKindBtn = $win.FindName('AddKindBtn')
 $scroller = $win.FindName('Scroller')
 $items = $win.FindName('Items')
 $emptyHint = $win.FindName('EmptyHint')
@@ -1123,6 +1188,16 @@ $script:pickItem = $null
 $script:noteItem = $null
 $script:subItem = $null
 $script:subCount = 0
+$script:addMemo = $false
+$script:editItem = $null
+$script:editBox = $null
+$script:editOriginal = $null
+$script:editIsChild = $false
+$script:ctxTarget = $null
+$script:ctxBox = $null
+$script:ctxSel = ''
+$script:ctxEndEdit = $false
+$script:ctxMenu = $null
 $script:view = 'todo'
 $script:cards = New-Object System.Collections.ArrayList
 $script:zoom = 1.0
@@ -1212,6 +1287,22 @@ function Apply-Theme {
   $fx.Opacity = $p.ShadowOpacity
   $fx.Color = [System.Windows.Media.ColorConverter]::ConvertFromString($p.ShadowColor)
   $shell.Effect = $fx
+  Update-AddKindBtn
+}
+
+function Update-AddKindBtn {
+  $p = $script:palette
+  if ($script:addMemo) {
+    $addKindBtn.Content = '备忘'
+    $addKindBtn.Foreground = ConvertTo-Brush $p.AccentBrush
+    $addKindBtn.ToolTip = '当前添加备忘：点击切回待办（备忘不显示勾选圆圈）'
+    $placeholder.Text = '添加备忘…（Shift+Enter 换行）'
+  } else {
+    $addKindBtn.Content = '待办'
+    $addKindBtn.Foreground = ConvertTo-Brush $p.InkFg
+    $addKindBtn.ToolTip = '当前添加待办：点击切换为备忘'
+    $placeholder.Text = '添加待办…（Shift+Enter 换行）'
+  }
 }
 
 $script:timer = New-Object System.Windows.Threading.DispatcherTimer
@@ -1260,6 +1351,8 @@ function Set-Expanded {
     if (-not $Resize) { Update-WindowTop }
   } else {
     Clamp-Ball
+    if ($script:ctxMenu -and $script:ctxMenu.IsOpen) { $script:ctxMenu.IsOpen = $false }
+    Finish-ItemEdit -Commit $true
     Hide-Picker
     Hide-NoteEditor
     Hide-SubPicker
@@ -1339,7 +1432,9 @@ function Add-FromInput {
   $text = ($text -replace "`r`n", "`n") -replace "`r", "`n"
   if (-not $text) { return }
   $inputBox.Text = ''
-  $todos.Add((New-TodoItem -Text $text))
+  $todos.Add((New-TodoItem -Text $text -Memo $script:addMemo))
+  $script:addMemo = $false
+  Update-AddKindBtn
   Save-Todos
   Update-Summary
   $scroller.ScrollToEnd()
@@ -2086,32 +2181,189 @@ function Show-Hint {
   if ($script:hintTimer) { $script:hintTimer.Stop(); $script:hintTimer.Start() }
 }
 
-function Get-MemoBox {
+function Get-ItemEditBox {
   param([TodoItem]$Todo)
+  if (-not $Todo) { return $null }
   $idx = $todos.IndexOf($Todo)
-  if ($idx -lt 0) { return $null }
-  $cp = $items.ItemContainerGenerator.ContainerFromIndex($idx)
-  if (-not $cp) { return $null }
-  $cb = $cp.ContentTemplate.FindName('Check', $cp)
-  if (-not $cb) { return $null }
-  try { return $cb.Template.FindName('MemoText', $cb) } catch { return $null }
+  if ($idx -ge 0) {
+    $cp = $items.ItemContainerGenerator.ContainerFromIndex($idx)
+    if (-not $cp) { return $null }
+    $cb = $cp.ContentTemplate.FindName('Check', $cp)
+    if (-not $cb) { return $null }
+    try { return $cb.Template.FindName('EditText', $cb) } catch { return $null }
+  }
+  foreach ($t in $todos) {
+    if ($t.Children.Contains($Todo)) {
+      $cc = Get-ChildContainer $t $Todo
+      if (-not $cc) { return $null }
+      try { return $cc.ContentTemplate.FindName('SubEditText', $cc) } catch { return $null }
+    }
+  }
+  return $null
+}
+
+function Enter-ItemEdit {
+  param([TodoItem]$Todo)
+  if (-not $Todo) { return }
+  if ($script:editItem -eq $Todo) { return }
+  if ($script:editItem) { Finish-ItemEdit -Commit $true }
+  $script:editItem = $Todo
+  $script:editOriginal = [string]$Todo.Text
+  $script:editIsChild = (-not $todos.Contains($Todo))
+  $Todo.IsEditing = $true
+  $items.UpdateLayout()
+  $box = Get-ItemEditBox $Todo
+  if ($box) {
+    $script:editBox = $box
+    [void]$box.Focus()
+    $box.CaretIndex = $box.Text.Length
+  }
+}
+
+function Finish-ItemEdit {
+  param([bool]$Commit = $true)
+  $todo = $script:editItem
+  if (-not $todo) { return }
+  $orig = $script:editOriginal
+  $isChild = $script:editIsChild
+  $script:editItem = $null
+  $script:editBox = $null
+  $script:editOriginal = $null
+  $script:editIsChild = $false
+  $todo.IsEditing = $false
+  if ($Commit) {
+    $txt = [string]$todo.Text
+    $txt = ($txt -replace "`r`n", "`n") -replace "`r", "`n"
+    if ($isChild) { $txt = ($txt -replace "\s*\n\s*", ' ').Trim() } else { $txt = $txt.Trim() }
+    if ([string]::IsNullOrWhiteSpace($txt)) { $todo.Text = $orig } else { $todo.Text = $txt }
+    Save-Todos
+    Update-Summary
+  } else {
+    $todo.Text = $orig
+  }
 }
 
 function Convert-MemoSelection {
   param([TodoItem]$Todo)
   if (-not $Todo -or -not $Todo.Memo) { return }
-  $box = Get-MemoBox $Todo
-  $sel = ''
-  if ($box) { $sel = [string]$box.SelectedText }
-  $sel = (($sel -replace "`r`n", "`n") -replace "`r", "`n").Trim()
-  if (-not $sel) { Show-Hint '先在备忘里选中要转为待办的文字'; return }
+  if ($script:editItem -ne $Todo -or -not $script:editBox) { Show-Hint '先点进备忘文字，选中要改为待办的部分'; return }
+  $sel = (([string]$script:editBox.SelectedText -replace "`r`n", "`n") -replace "`r", "`n").Trim()
+  if (-not $sel) { Show-Hint '先选中要改为待办的文字，或选中后右键'; return }
   $todos.Add((New-TodoItem -Text $sel))
-  if ($box) { $box.Select(0, 0) }
+  $script:editBox.Select(0, 0)
   Save-Todos
   Update-Summary
   $scroller.ScrollToEnd()
-  Show-Hint '已转为待办'
+  Show-Hint '已改为待办'
 }
+
+function Convert-SelectedText {
+  param([string]$Kind)
+  $sel = (([string]$script:ctxSel -replace "`r`n", "`n") -replace "`r", "`n").Trim()
+  if (-not $sel) { Show-Hint '先点进文字并选中要改的部分'; return }
+  $isMemo = ($Kind -eq 'memo')
+  $todos.Add((New-TodoItem -Text $sel -Memo $isMemo))
+  if ($script:ctxBox) { try { $script:ctxBox.Select(0, 0) } catch { } }
+  Save-Todos
+  Update-Summary
+  $scroller.ScrollToEnd()
+  Show-Hint $(if ($isMemo) { '已改为备忘' } else { '已改为待办' })
+}
+
+function New-CtxItem {
+  param([string]$Header, [scriptblock]$Handler = $null, [bool]$Checkable = $false, [bool]$Checked = $false, [string]$Color = '', $Items = $null)
+  $mi = New-Object System.Windows.Controls.MenuItem
+  $mi.Header = $Header
+  $mi.FontSize = 12
+  $mi.Foreground = ConvertTo-Brush $(if ($Color) { $Color } else { $script:palette.InkFg })
+  if ($Checkable) {
+    $mi.IsCheckable = $true
+    $mi.IsChecked = $Checked
+  }
+  if ($Handler) { $mi.Add_Click($Handler) }
+  if ($Items) { foreach ($x in @($Items)) { [void]$mi.Items.Add($x) } }
+  return $mi
+}
+
+function Build-ItemMenu {
+  $t = $script:ctxTarget
+  $menu = $script:ctxMenu
+  $menu.Items.Clear()
+  if (-not $t) { return }
+  $isTop = $todos.Contains($t)
+  $hasSel = -not [string]::IsNullOrWhiteSpace([string]$script:ctxSel)
+  if ($hasSel) {
+    [void]$menu.Items.Add((New-CtxItem -Header '选中文字改为待办' -Handler { Convert-SelectedText 'todo' }))
+    [void]$menu.Items.Add((New-CtxItem -Header '选中文字改为备忘' -Handler { Convert-SelectedText 'memo' }))
+    [void]$menu.Items.Add((New-Object System.Windows.Controls.Separator))
+  }
+  $memoHeader = if ($t.Memo) { if ($hasSel) { '整条改为待办' } else { '改为待办' } } else { if ($hasSel) { '整条改为备忘' } else { '改为备忘' } }
+  [void]$menu.Items.Add((New-CtxItem -Header $memoHeader -Handler {
+    $tg = $script:ctxTarget
+    if ($tg) { $tg.Memo = -not $tg.Memo; Save-Todos; Update-Summary }
+  }))
+  [void]$menu.Items.Add((New-CtxItem -Header '重要' -Checkable $true -Checked ($t.Priority -gt 0) -Handler {
+    $tg = $script:ctxTarget
+    if ($tg) { $tg.Priority = if ($tg.Priority -gt 0) { 0 } else { 3 }; Save-Todos; Update-Summary }
+  }))
+  $dueItems = New-Object System.Collections.ArrayList
+  [void]$dueItems.Add((New-CtxItem -Header '今天' -Handler { $tg = $script:ctxTarget; if ($tg) { $tg.Due = [DateTime]::Today.ToString('yyyy-MM-dd'); Save-Todos; Update-Summary } }))
+  [void]$dueItems.Add((New-CtxItem -Header '明天' -Handler { $tg = $script:ctxTarget; if ($tg) { $tg.Due = [DateTime]::Today.AddDays(1).ToString('yyyy-MM-dd'); Save-Todos; Update-Summary } }))
+  [void]$dueItems.Add((New-CtxItem -Header '下周' -Handler { $tg = $script:ctxTarget; if ($tg) { $tg.Due = [DateTime]::Today.AddDays(7).ToString('yyyy-MM-dd'); Save-Todos; Update-Summary } }))
+  [void]$dueItems.Add((New-CtxItem -Header '自定义…' -Handler { $script:ctxEndEdit = $true; Open-Picker $script:ctxTarget }))
+  [void]$dueItems.Add((New-Object System.Windows.Controls.Separator))
+  [void]$dueItems.Add((New-CtxItem -Header '不设置' -Handler { $tg = $script:ctxTarget; if ($tg) { $tg.Due = ''; Save-Todos; Update-Summary } }))
+  [void]$menu.Items.Add((New-CtxItem -Header '截止日期' -Items $dueItems))
+  [void]$menu.Items.Add((New-CtxItem -Header '标注…' -Handler { $script:ctxEndEdit = $true; Open-NoteEditor $script:ctxTarget }))
+  if ($isTop) {
+    [void]$menu.Items.Add((New-CtxItem -Header '置顶' -Checkable $true -Checked $t.Pinned -Handler { $tg = $script:ctxTarget; if ($tg) { Toggle-Pin $tg } }))
+    [void]$menu.Items.Add((New-Object System.Windows.Controls.Separator))
+    [void]$menu.Items.Add((New-CtxItem -Header '删除' -Color '#FFFF3B30' -Handler {
+      $tg = $script:ctxTarget
+      if ($tg) {
+        if ($script:editItem -eq $tg) { Finish-ItemEdit -Commit $false }
+        [void]$todos.Remove($tg)
+        Save-Todos
+        Update-Summary
+      }
+    }))
+  } else {
+    [void]$menu.Items.Add((New-Object System.Windows.Controls.Separator))
+    [void]$menu.Items.Add((New-CtxItem -Header '删除小条目' -Color '#FFFF3B30' -Handler {
+      $tg = $script:ctxTarget
+      if ($tg) {
+        if ($script:editItem -eq $tg) { Finish-ItemEdit -Commit $false }
+        foreach ($x in $todos) { if ($x.Children.Remove($tg)) { break } }
+        Save-Todos
+        Update-Summary
+      }
+    }))
+  }
+  $menu.Background = ConvertTo-Brush $script:palette.PopupBg
+  $menu.Foreground = ConvertTo-Brush $script:palette.InkFg
+  $menu.BorderBrush = ConvertTo-Brush $script:palette.PopupBorder
+  $menu.BorderThickness = New-Object System.Windows.Thickness(1)
+}
+
+$script:ctxMenu = New-Object System.Windows.Controls.ContextMenu
+$script:ctxMenu.Placement = [System.Windows.Controls.Primitives.PlacementMode]::MousePoint
+$script:ctxMenu.Add_Closed({
+  $script:menuOpen = $false
+  $end = $script:ctxEndEdit
+  $script:ctxEndEdit = $false
+  $script:ctxTarget = $null
+  $script:ctxBox = $null
+  $script:ctxSel = ''
+  if (-not $script:isExpanded -or $script:view -ne 'todo') {
+    if ($script:editItem) { Finish-ItemEdit -Commit $true }
+    return
+  }
+  if ($end -and $script:editItem) { Finish-ItemEdit -Commit $true }
+  if ($picker.Visibility -eq [System.Windows.Visibility]::Visible) { [void]$dueInput.Focus(); return }
+  if ($noteEditor.Visibility -eq [System.Windows.Visibility]::Visible) { [void]$noteInput.Focus(); return }
+  if ($subPicker.Visibility -eq [System.Windows.Visibility]::Visible) { [void]$subInput.Focus(); return }
+  if ($script:editItem -and $script:editBox -and $script:editBox.IsVisible) { [void]$script:editBox.Focus() }
+})
 
 function Update-SubHint {
   if ($script:subCount -gt 0) {
@@ -2222,7 +2474,7 @@ function Start-RowDrag {
   $p = $script:rowPress
   if (-not $p) { return }
   $script:rowPress = $null
-  if ($p.Kind -eq 'top') {
+  if ($p.Kind -eq 'top' -or $p.Kind -eq 'topedit') {
     $idx = $todos.IndexOf($p.Item)
     if ($idx -lt 0) { return }
     $script:dragItem = $p.Item
@@ -2629,6 +2881,11 @@ $win.Add_Deactivated({
 $win.Add_Closed({ $script:foldTimer.Stop(); $script:timer.Stop() })
 
 $addBtn.Add_Click({ Add-FromInput })
+$addKindBtn.Add_Click({
+  $script:addMemo = -not $script:addMemo
+  Update-AddKindBtn
+  if ($script:isExpanded -and $script:view -eq 'todo') { [void]$inputBox.Focus() }
+})
 $inputBox.Add_PreviewKeyDown({
   param($s, $e)
   if ($e.Key -eq [System.Windows.Input.Key]::Enter) {
@@ -2660,7 +2917,7 @@ $items.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [
     if ($el -is [System.Windows.Controls.Primitives.ButtonBase] -and $el -isnot [System.Windows.Controls.CheckBox]) { $isButton = $true; break }
     if ($el -is [System.Windows.FrameworkElement]) {
       $nm = $el.Name
-      if ($nm -eq 'PriorityChip' -or $nm -eq 'DateChip' -or $nm -eq 'NoteChip' -or $nm -eq 'SubChip' -or $nm -eq 'SubRow' -or $nm -eq 'SubDelete' -or $nm -eq 'SubNoteChip' -or $nm -eq 'MemoChip' -or $nm -eq 'ConvertChip') { $hit = $el; break }
+      if ($nm -eq 'Text' -or $nm -eq 'SubText' -or $nm -eq 'NoteChip' -or $nm -eq 'SubChip' -or $nm -eq 'SubRow' -or $nm -eq 'SubDelete' -or $nm -eq 'SubNoteChip' -or $nm -eq 'MemoChip' -or $nm -eq 'ConvertChip') { $hit = $el; break }
       if (-not $rowEl) {
         $dc = $el.DataContext
         if ($dc -is [TodoItem] -and $todos.Contains($dc)) { $rowEl = $el }
@@ -2680,6 +2937,23 @@ $items.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [
   $name = $hit.Name
   $todo = $hit.DataContext
   if ($todo -isnot [TodoItem]) { return }
+  if ($name -eq 'Text') {
+    if ($todos.Contains($todo)) {
+      $script:rowPress = @{ Kind = 'topedit'; Item = $todo; Parent = $null; X = $p.X; Y = $p.Y }
+      $e.Handled = $true
+    }
+    return
+  }
+  if ($name -eq 'SubText') {
+    foreach ($t in $todos) {
+      if ($t.Children.Contains($todo)) {
+        $script:rowPress = @{ Kind = 'childedit'; Item = $todo; Parent = $t; X = $p.X; Y = $p.Y }
+        $e.Handled = $true
+        return
+      }
+    }
+    return
+  }
   if ($name -eq 'SubRow') {
     foreach ($t in $todos) {
       if ($t.Children.Contains($todo)) {
@@ -2692,13 +2966,7 @@ $items.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [
   }
   $e.Handled = $true
 
-  if ($name -eq 'PriorityChip') {
-    $todo.Priority = if ($todo.Priority -gt 0) { 0 } else { 3 }
-    Save-Todos
-    Update-Summary
-  } elseif ($name -eq 'DateChip') {
-    Open-Picker $todo
-  } elseif ($name -eq 'NoteChip' -or $name -eq 'SubNoteChip') {
+  if ($name -eq 'NoteChip' -or $name -eq 'SubNoteChip') {
     Open-NoteEditor $todo
   } elseif ($name -eq 'MemoChip') {
     $todo.Memo = -not $todo.Memo
@@ -2754,8 +3022,60 @@ $items.AddHandler([System.Windows.UIElement]::MouseLeftButtonUpEvent, [System.Wi
     if ($press.Kind -eq 'child') {
       Toggle-TodoState $press.Item
       $e.Handled = $true
+    } elseif ($press.Kind -eq 'topedit' -or $press.Kind -eq 'childedit') {
+      Enter-ItemEdit $press.Item
+      $e.Handled = $true
     }
   }
+}, $true)
+
+$items.AddHandler([System.Windows.UIElement]::LostKeyboardFocusEvent, [System.Windows.Input.KeyboardFocusChangedEventHandler]{
+  param($sender, $e)
+  if (-not $script:editItem -or -not $script:editBox) { return }
+  if ($e.OriginalSource -ne $script:editBox) { return }
+  if ($script:menuOpen) { return }
+  Finish-ItemEdit -Commit $true
+}, $true)
+
+$items.AddHandler([System.Windows.UIElement]::PreviewMouseRightButtonUpEvent, [System.Windows.Input.MouseButtonEventHandler]{
+  param($sender, $e)
+  if (-not $script:isExpanded -or $script:view -ne 'todo' -or $script:dragItem) { return }
+  $src = $e.OriginalSource
+  if ($src -isnot [System.Windows.DependencyObject]) { return }
+  $el = $src
+  $tb = $null
+  $todo = $null
+  while ($el -and $el -ne $items) {
+    if ($el -is [System.Windows.Controls.TextBox]) {
+      if ($el.Name -eq 'EditText' -or $el.Name -eq 'SubEditText') { $tb = $el; $todo = $el.DataContext; break }
+    }
+    if (-not $todo -and $el -is [System.Windows.FrameworkElement]) {
+      $dc = $el.DataContext
+      if ($dc -is [TodoItem]) {
+        if ($todos.Contains($dc)) { $todo = $dc; break }
+        foreach ($x in $todos) { if ($x.Children.Contains($dc)) { $todo = $dc; break } }
+        if ($todo) { break }
+      }
+    }
+    if ($el -isnot [System.Windows.Media.Visual]) { break }
+    $el = [System.Windows.Media.VisualTreeHelper]::GetParent($el)
+  }
+  if ($todo -isnot [TodoItem]) { return }
+  if ($tb -and $script:editItem -ne $todo) { $tb = $null }
+  if ($script:editItem -and $script:editItem -ne $todo) { Finish-ItemEdit -Commit $true }
+  $e.Handled = $true
+  $script:ctxTarget = $todo
+  $script:ctxBox = $tb
+  $script:ctxSel = ''
+  if ($tb) {
+    $sel = [string]$tb.SelectedText
+    $script:ctxSel = (($sel -replace "`r`n", "`n") -replace "`r", "`n").Trim()
+  }
+  $script:ctxEndEdit = $false
+  Build-ItemMenu
+  $script:ctxMenu.PlacementTarget = $items
+  $script:menuOpen = $true
+  $script:ctxMenu.IsOpen = $true
 }, $true)
 
 $items.AddHandler([System.Windows.Input.Mouse]::LostMouseCaptureEvent, [System.Windows.Input.MouseEventHandler]{
@@ -2797,6 +3117,26 @@ $imageViewer.Add_MouseLeftButtonDown({
 $win.Add_PreviewKeyDown({
   param($s, $e)
   $key = $e.Key
+  if ($script:editItem) {
+    if ($key -eq [System.Windows.Input.Key]::Escape) {
+      $e.Handled = $true
+      Finish-ItemEdit -Commit $false
+      if ($script:isExpanded -and $script:view -eq 'todo') { [void]$inputBox.Focus() }
+      return
+    }
+    if ($key -eq [System.Windows.Input.Key]::Enter) {
+      $mods = [System.Windows.Input.Keyboard]::Modifiers
+      $ctrl = (($mods -band [System.Windows.Input.ModifierKeys]::Control) -ne 0)
+      if ($script:editIsChild -or $ctrl) {
+        $e.Handled = $true
+        if (-not $e.IsRepeat) {
+          Finish-ItemEdit -Commit $true
+          if ($script:isExpanded -and $script:view -eq 'todo') { [void]$inputBox.Focus() }
+        }
+        return
+      }
+    }
+  }
   if ($script:isExpanded -and $key -eq 'F11') {
     $e.Handled = $true
     if (-not $e.IsRepeat) { Toggle-PanelSize }
