@@ -655,7 +655,9 @@ $xaml = @'
                   <TextBlock x:Name="MemoMark" Text="≡" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource MutedFg}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0" Visibility="Collapsed"/>
                 </Grid>
                 <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Top">
-                  <TextBlock x:Name="Text" Text="{TemplateBinding Content}" TextWrapping="Wrap" FontSize="14" Foreground="{DynamicResource InkFg}" Cursor="IBeam" ToolTip="点击文字直接编辑 · 选中文字后右键可改为待办 / 备忘"/>
+                  <TextBox x:Name="Text" Text="{TemplateBinding Content}" IsReadOnly="True" IsReadOnlyCaretVisible="False" TextWrapping="Wrap" FontSize="14" Foreground="{DynamicResource InkFg}" Cursor="IBeam" ToolTip="点击文字直接编辑 · 在文字上拖动选中一部分，再右键改为待办 / 备忘"
+                           SelectionBrush="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0" Padding="0" Margin="0" FocusVisualStyle="{x:Null}"
+                           AcceptsReturn="True" IsTabStop="False" VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled" ContextMenu="{x:Null}"/>
                   <TextBox x:Name="EditText" Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextWrapping="Wrap" FontSize="14" Foreground="{DynamicResource InkFg}"
                            SelectionBrush="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0" Padding="0" Margin="0"
                            AcceptsReturn="True" IsTabStop="False" VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled"
@@ -664,7 +666,7 @@ $xaml = @'
                   <ItemsControl x:Name="SubList" ItemsSource="{Binding Children}" Margin="0,6,0,0" Focusable="False">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate>
-                        <Grid x:Name="SubRow" Background="Transparent" Cursor="Hand" Margin="0,1,0,1" ToolTip="点击圆圈切换状态 · 点击文字直接编辑 · 右键更多操作 · 按住拖动可移出或放入其他待办">
+                        <Grid x:Name="SubRow" Background="Transparent" Cursor="Hand" Margin="0,1,0,1" ToolTip="点击圆圈切换状态 · 点击文字直接编辑 · 拖动选中一部分后右键改为待办 / 备忘 · 按住空白处拖动可移出或放入其他待办">
                           <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
@@ -679,7 +681,9 @@ $xaml = @'
                             <TextBlock x:Name="SubMemoMark" Text="≡" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource MutedFg}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0" Visibility="Collapsed"/>
                           </Grid>
                           <StackPanel Grid.Column="1" Margin="7,0,2,0">
-                            <TextBlock x:Name="SubText" Text="{Binding Text}" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource InkFg}" Cursor="IBeam"/>
+                            <TextBox x:Name="SubText" Text="{Binding Text, Mode=OneWay}" IsReadOnly="True" IsReadOnlyCaretVisible="False" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource InkFg}" Cursor="IBeam" ToolTip="点击文字直接编辑 · 在文字上拖动选中一部分，再右键改为待办 / 备忘"
+                                     SelectionBrush="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0" Padding="0" Margin="0" FocusVisualStyle="{x:Null}"
+                                     AcceptsReturn="False" IsTabStop="False" VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled" ContextMenu="{x:Null}"/>
                             <TextBox x:Name="SubEditText" Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource InkFg}"
                                      SelectionBrush="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0" Padding="0" Margin="0"
                                      AcceptsReturn="False" IsTabStop="False" VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled"
@@ -762,7 +766,7 @@ $xaml = @'
                     <Border x:Name="MemoChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource ChipBg}" ToolTip="切换整条为待办 / 备忘（右键也有）">
                       <TextBlock x:Name="MemoChipText" Text="{Binding MemoLabel}" FontSize="11" Foreground="{DynamicResource MutedFg}" IsHitTestVisible="False"/>
                     </Border>
-                    <Border x:Name="ConvertChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource SoftBg}" Visibility="Collapsed" ToolTip="点进文字选中一部分，再点这里或右键改为一条新待办">
+                    <Border x:Name="ConvertChip" CornerRadius="8" Padding="7,2" Margin="0,0,5,4" Cursor="Hand" Background="{DynamicResource SoftBg}" Visibility="Collapsed" ToolTip="在文字上拖动选中一部分，再点这里或右键改为一条新待办">
                       <TextBlock Text="改为待办" FontSize="11" Foreground="{DynamicResource AccentBrush}" IsHitTestVisible="False"/>
                     </Border>
                   </WrapPanel>
@@ -822,7 +826,7 @@ $xaml = @'
 
     <DataTemplate x:Key="TodoTemplate">
       <Grid x:Name="RowGrid" Margin="0,0,0,8" Background="Transparent">
-        <CheckBox x:Name="Check" Style="{StaticResource BubbleCheck}" Content="{Binding Text}" ToolTip="点击圆圈切换状态 · 点击文字直接编辑 · 右键更多操作 · 按住整条拖动排序，拖到另一条中间可放入其中"/>
+        <CheckBox x:Name="Check" Style="{StaticResource BubbleCheck}" Content="{Binding Text}" ToolTip="点击圆圈切换状态 · 点击文字直接编辑 · 在文字上拖动选中一部分后右键可改为待办 / 备忘 · 按住空白处拖动排序，拖到另一条中间可放入其中"/>
         <Button x:Name="Pin" Content="&#xE718;" FontFamily="Segoe MDL2 Assets" FontSize="11" Style="{StaticResource GhostButton}"
                 Width="24" Height="24" Padding="0" Foreground="{Binding PinColor}" HorizontalAlignment="Right" VerticalAlignment="Top"
                 Margin="0,5,36,0" Opacity="0" ToolTip="置顶此条"/>
@@ -1198,6 +1202,10 @@ $script:ctxBox = $null
 $script:ctxSel = ''
 $script:ctxEndEdit = $false
 $script:ctxMenu = $null
+$script:rclickBox = $null
+$script:rclickStart = 0
+$script:rclickLen = 0
+$script:rclickSel = ''
 $script:view = 'todo'
 $script:cards = New-Object System.Collections.ArrayList
 $script:zoom = 1.0
@@ -2202,8 +2210,30 @@ function Get-ItemEditBox {
   return $null
 }
 
-function Enter-ItemEdit {
+function Get-ItemViewBox {
   param([TodoItem]$Todo)
+  if (-not $Todo) { return $null }
+  if ($todos.Contains($Todo)) {
+    $idx = $todos.IndexOf($Todo)
+    if ($idx -lt 0) { return $null }
+    $cp = $items.ItemContainerGenerator.ContainerFromIndex($idx)
+    if (-not $cp) { return $null }
+    $cb = $cp.ContentTemplate.FindName('Check', $cp)
+    if (-not $cb) { return $null }
+    try { return $cb.Template.FindName('Text', $cb) } catch { return $null }
+  }
+  foreach ($t in $todos) {
+    if ($t.Children.Contains($Todo)) {
+      $cc = Get-ChildContainer $t $Todo
+      if (-not $cc) { return $null }
+      try { return $cc.ContentTemplate.FindName('SubText', $cc) } catch { return $null }
+    }
+  }
+  return $null
+}
+
+function Enter-ItemEdit {
+  param([TodoItem]$Todo, [int]$Caret = -1)
   if (-not $Todo) { return }
   if ($script:editItem -eq $Todo) { return }
   if ($script:editItem) { Finish-ItemEdit -Commit $true }
@@ -2216,7 +2246,8 @@ function Enter-ItemEdit {
   if ($box) {
     $script:editBox = $box
     [void]$box.Focus()
-    $box.CaretIndex = $box.Text.Length
+    if ($Caret -lt 0 -or $Caret -gt $box.Text.Length) { $Caret = $box.Text.Length }
+    $box.CaretIndex = $Caret
   }
 }
 
@@ -2246,11 +2277,13 @@ function Finish-ItemEdit {
 function Convert-MemoSelection {
   param([TodoItem]$Todo)
   if (-not $Todo -or -not $Todo.Memo) { return }
-  if ($script:editItem -ne $Todo -or -not $script:editBox) { Show-Hint '先点进备忘文字，选中要改为待办的部分'; return }
-  $sel = (([string]$script:editBox.SelectedText -replace "`r`n", "`n") -replace "`r", "`n").Trim()
-  if (-not $sel) { Show-Hint '先选中要改为待办的文字，或选中后右键'; return }
+  $box = $null
+  if ($script:editItem -eq $Todo -and $script:editBox) { $box = $script:editBox } else { $box = Get-ItemViewBox $Todo }
+  if (-not $box) { Show-Hint '先在文字上拖动选中要改为待办的部分'; return }
+  $sel = (([string]$box.SelectedText -replace "`r`n", "`n") -replace "`r", "`n").Trim()
+  if (-not $sel) { Show-Hint '先在文字上拖动选中要改为待办的部分，再点这里或右键'; return }
   $todos.Add((New-TodoItem -Text $sel))
-  $script:editBox.Select(0, 0)
+  try { $box.Select(0, 0) } catch { }
   Save-Todos
   Update-Summary
   $scroller.ScrollToEnd()
@@ -2295,6 +2328,11 @@ function Build-ItemMenu {
   if ($hasSel) {
     [void]$menu.Items.Add((New-CtxItem -Header '选中文字改为待办' -Handler { Convert-SelectedText 'todo' }))
     [void]$menu.Items.Add((New-CtxItem -Header '选中文字改为备忘' -Handler { Convert-SelectedText 'memo' }))
+    [void]$menu.Items.Add((New-Object System.Windows.Controls.Separator))
+  } elseif ($script:ctxBox) {
+    $selHint = New-CtxItem -Header '先在文字上拖动选中，再改为待办 / 备忘'
+    $selHint.IsEnabled = $false
+    [void]$menu.Items.Add($selHint)
     [void]$menu.Items.Add((New-Object System.Windows.Controls.Separator))
   }
   $memoHeader = if ($t.Memo) { if ($hasSel) { '整条改为待办' } else { '改为待办' } } else { if ($hasSel) { '整条改为备忘' } else { '改为备忘' } }
@@ -2913,7 +2951,10 @@ $items.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [
   $rowEl = $null
   $isButton = $false
   while ($el -and $el -ne $items) {
-    if ($el -is [System.Windows.Controls.TextBox]) { return }
+    if ($el -is [System.Windows.Controls.TextBox]) {
+      if ($el.Name -eq 'Text' -or $el.Name -eq 'SubText') { $hit = $el; break }
+      return
+    }
     if ($el -is [System.Windows.Controls.Primitives.ButtonBase] -and $el -isnot [System.Windows.Controls.CheckBox]) { $isButton = $true; break }
     if ($el -is [System.Windows.FrameworkElement]) {
       $nm = $el.Name
@@ -2939,16 +2980,14 @@ $items.AddHandler([System.Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [
   if ($todo -isnot [TodoItem]) { return }
   if ($name -eq 'Text') {
     if ($todos.Contains($todo)) {
-      $script:rowPress = @{ Kind = 'topedit'; Item = $todo; Parent = $null; X = $p.X; Y = $p.Y }
-      $e.Handled = $true
+      $script:rowPress = @{ Kind = 'topview'; Item = $todo; Parent = $null; X = $p.X; Y = $p.Y; Box = $hit }
     }
     return
   }
   if ($name -eq 'SubText') {
     foreach ($t in $todos) {
       if ($t.Children.Contains($todo)) {
-        $script:rowPress = @{ Kind = 'childedit'; Item = $todo; Parent = $t; X = $p.X; Y = $p.Y }
-        $e.Handled = $true
+        $script:rowPress = @{ Kind = 'childview'; Item = $todo; Parent = $t; X = $p.X; Y = $p.Y; Box = $hit }
         return
       }
     }
@@ -3004,7 +3043,9 @@ $items.AddHandler([System.Windows.UIElement]::MouseMoveEvent, [System.Windows.In
   $p = $e.GetPosition($items)
   if ($script:rowPress) {
     if ([System.Windows.Input.Mouse]::LeftButton -ne [System.Windows.Input.MouseButtonState]::Pressed) { $script:rowPress = $null; return }
-    if ([Math]::Abs($p.Y - [double]$script:rowPress.Y) -gt 4) { Start-RowDrag }
+    if ($script:rowPress.Kind -ne 'topview' -and $script:rowPress.Kind -ne 'childview') {
+      if ([Math]::Abs($p.Y - [double]$script:rowPress.Y) -gt 4) { Start-RowDrag }
+    }
   }
   if ($script:dragItem) { Update-DragTarget $p.Y }
 }, $true)
@@ -3022,8 +3063,14 @@ $items.AddHandler([System.Windows.UIElement]::MouseLeftButtonUpEvent, [System.Wi
     if ($press.Kind -eq 'child') {
       Toggle-TodoState $press.Item
       $e.Handled = $true
-    } elseif ($press.Kind -eq 'topedit' -or $press.Kind -eq 'childedit') {
-      Enter-ItemEdit $press.Item
+    } elseif ($press.Kind -eq 'topview' -or $press.Kind -eq 'childview') {
+      $box = $press.Box
+      if ($box -and $box.SelectionLength -gt 0) { $e.Handled = $true; return }
+      $idx = -1
+      if ($box) {
+        try { $idx = $box.GetCharacterIndexFromPoint($e.GetPosition($box), $true) } catch { $idx = -1 }
+      }
+      Enter-ItemEdit $press.Item $idx
       $e.Handled = $true
     }
   }
@@ -3037,6 +3084,30 @@ $items.AddHandler([System.Windows.UIElement]::LostKeyboardFocusEvent, [System.Wi
   Finish-ItemEdit -Commit $true
 }, $true)
 
+$items.AddHandler([System.Windows.UIElement]::PreviewMouseRightButtonDownEvent, [System.Windows.Input.MouseButtonEventHandler]{
+  param($sender, $e)
+  $script:rclickBox = $null
+  $script:rclickStart = 0
+  $script:rclickLen = 0
+  $script:rclickSel = ''
+  $src = $e.OriginalSource
+  if ($src -isnot [System.Windows.DependencyObject]) { return }
+  $el = $src
+  while ($el -and $el -ne $items) {
+    if ($el -is [System.Windows.Controls.TextBox]) {
+      if (($el.Name -eq 'Text' -or $el.Name -eq 'SubText' -or $el.Name -eq 'EditText' -or $el.Name -eq 'SubEditText') -and $el.SelectionLength -gt 0) {
+        $script:rclickBox = $el
+        $script:rclickStart = $el.SelectionStart
+        $script:rclickLen = $el.SelectionLength
+        $script:rclickSel = (([string]$el.SelectedText -replace "`r`n", "`n") -replace "`r", "`n").Trim()
+      }
+      break
+    }
+    if ($el -isnot [System.Windows.Media.Visual]) { break }
+    $el = [System.Windows.Media.VisualTreeHelper]::GetParent($el)
+  }
+}, $true)
+
 $items.AddHandler([System.Windows.UIElement]::PreviewMouseRightButtonUpEvent, [System.Windows.Input.MouseButtonEventHandler]{
   param($sender, $e)
   if (-not $script:isExpanded -or $script:view -ne 'todo' -or $script:dragItem) { return }
@@ -3047,7 +3118,7 @@ $items.AddHandler([System.Windows.UIElement]::PreviewMouseRightButtonUpEvent, [S
   $todo = $null
   while ($el -and $el -ne $items) {
     if ($el -is [System.Windows.Controls.TextBox]) {
-      if ($el.Name -eq 'EditText' -or $el.Name -eq 'SubEditText') { $tb = $el; $todo = $el.DataContext; break }
+      if ($el.Name -eq 'EditText' -or $el.Name -eq 'SubEditText' -or $el.Name -eq 'Text' -or $el.Name -eq 'SubText') { $tb = $el; $todo = $el.DataContext; break }
     }
     if (-not $todo -and $el -is [System.Windows.FrameworkElement]) {
       $dc = $el.DataContext
@@ -3061,7 +3132,7 @@ $items.AddHandler([System.Windows.UIElement]::PreviewMouseRightButtonUpEvent, [S
     $el = [System.Windows.Media.VisualTreeHelper]::GetParent($el)
   }
   if ($todo -isnot [TodoItem]) { return }
-  if ($tb -and $script:editItem -ne $todo) { $tb = $null }
+  if ($tb -and ($tb.Name -eq 'EditText' -or $tb.Name -eq 'SubEditText') -and $script:editItem -ne $todo) { $tb = $null }
   if ($script:editItem -and $script:editItem -ne $todo) { Finish-ItemEdit -Commit $true }
   $e.Handled = $true
   $script:ctxTarget = $todo
@@ -3069,8 +3140,18 @@ $items.AddHandler([System.Windows.UIElement]::PreviewMouseRightButtonUpEvent, [S
   $script:ctxSel = ''
   if ($tb) {
     $sel = [string]$tb.SelectedText
+    if ([string]::IsNullOrWhiteSpace($sel) -and $script:rclickBox -eq $tb -and $script:rclickLen -gt 0) {
+      $sel = $script:rclickSel
+      try {
+        if ($script:rclickStart + $script:rclickLen -le $tb.Text.Length) { $tb.Select($script:rclickStart, $script:rclickLen) }
+      } catch { }
+    }
     $script:ctxSel = (($sel -replace "`r`n", "`n") -replace "`r", "`n").Trim()
   }
+  $script:rclickBox = $null
+  $script:rclickStart = 0
+  $script:rclickLen = 0
+  $script:rclickSel = ''
   $script:ctxEndEdit = $false
   Build-ItemMenu
   $script:ctxMenu.PlacementTarget = $items
